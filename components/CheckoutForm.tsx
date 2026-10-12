@@ -43,10 +43,6 @@ export default function CheckoutForm({
     null
   );
 
-  const [success, setSuccess] = useState<{
-    orderNumber: number;
-  } | null>(null);
-
   async function submitOrder(
     event: React.FormEvent<HTMLFormElement>
   ) {
@@ -68,6 +64,10 @@ export default function CheckoutForm({
         );
       }
 
+      // --------------------------------------------------
+      // Create pending order
+      // --------------------------------------------------
+
       const response = await fetch(
         "/api/orders/draft",
         {
@@ -85,56 +85,84 @@ export default function CheckoutForm({
         }
       );
 
-const result = await response.json();
+      const result = await response.json();
 
-if (!response.ok) {
-  throw new Error(
-    result.error ||
-      "Unable to create your order."
-  );
-}
+      if (!response.ok) {
+        throw new Error(
+          result.error ||
+            "Unable to create your order."
+        );
+      }
 
-// --------------------------------------------------
-// Create Mollie payment
-// --------------------------------------------------
+      // --------------------------------------------------
+      // Development payment
+      //
+      // This simulates a successful payment.
+      // In production this will be replaced by the
+      // Mollie checkout flow.
+      // --------------------------------------------------
 
-const paymentResponse = await fetch(
-  "/api/payments/development",
-  {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      orderId: result.orderId,
-    }),
-  }
-);
+      const paymentResponse = await fetch(
+        "/api/payments/development",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            orderId: result.orderId,
+          }),
+        }
+      );
 
-const paymentResult =
-  await paymentResponse.json();
+      const paymentResult =
+        await paymentResponse.json();
 
-if (!paymentResponse.ok) {
-  throw new Error(
-    paymentResult.error ||
-      "Unable to complete development payment."
-  );
-}
+      if (!paymentResponse.ok) {
+        throw new Error(
+          paymentResult.error ||
+            "Unable to complete development payment."
+        );
+      }
 
-window.location.href =
-  `/checkout/success?order=${encodeURIComponent(
-    paymentResult.orderId
-  )}`;
+      // --------------------------------------------------
+      // Development payment succeeded.
+      //
+      // The API has already:
+      // - marked the order as paid
+      // - recorded the payment
+      // - fulfilled the order
+      // - created the ticket
+      // - generated the claim token
+      // --------------------------------------------------
 
-if (!paymentResult.checkoutUrl) {
-  throw new Error(
-    "Mollie did not return a checkout URL."
-  );
-}
+      const claimToken =
+        paymentResult.tickets?.[0]?.claimToken;
 
-// Send the customer to Mollie.
-window.location.href =
-  paymentResult.checkoutUrl;
+      const claimExpiresAt =
+        paymentResult.tickets?.[0]?.claimExpiresAt;
+
+      const successParams =
+        new URLSearchParams({
+          order: paymentResult.orderId,
+        });
+
+      if (claimToken) {
+        successParams.set(
+          "claim",
+          claimToken
+        );
+      }
+
+      if (claimExpiresAt) {
+        successParams.set(
+          "claimExpiresAt",
+          claimExpiresAt
+        );
+      }
+
+      window.location.href =
+        `/checkout/success?${successParams.toString()}`;
     } catch (err) {
       setError(
         err instanceof Error
@@ -144,29 +172,6 @@ window.location.href =
     } finally {
       setSubmitting(false);
     }
-  }
-
-  if (success) {
-    return (
-      <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-8">
-        <h2 className="text-2xl font-bold">
-          Order created
-        </h2>
-
-        <p className="mt-3 text-gray-400">
-          Your NOD order number is:
-        </p>
-
-        <p className="mt-2 text-3xl font-bold">
-          #{success.orderNumber}
-        </p>
-
-        <p className="mt-6 text-gray-400">
-          Payment integration comes next. No tickets
-          have been issued yet.
-        </p>
-      </div>
-    );
   }
 
   return (

@@ -36,17 +36,19 @@ export async function POST(
     // Load order
     // --------------------------------------------------------
 
-    const { data: order, error: orderError } =
-      await supabaseAdmin
-        .from("orders")
-        .select(`
-          id,
-          order_number,
-          status,
-          total_cents
-        `)
-        .eq("id", orderId)
-        .single();
+    const {
+      data: order,
+      error: orderError,
+    } = await supabaseAdmin
+      .from("orders")
+      .select(`
+        id,
+        order_number,
+        status,
+        total_cents
+      `)
+      .eq("id", orderId)
+      .single();
 
     if (orderError || !order) {
       return NextResponse.json(
@@ -72,16 +74,17 @@ export async function POST(
     // Mark order paid
     // --------------------------------------------------------
 
-    const { error: orderUpdateError } =
-      await supabaseAdmin
-        .from("orders")
-        .update({
-          status: "paid",
-          paid_at: paidAt,
-          updated_at: paidAt,
-        })
-        .eq("id", order.id)
-        .eq("status", "pending");
+    const {
+      error: orderUpdateError,
+    } = await supabaseAdmin
+      .from("orders")
+      .update({
+        status: "paid",
+        paid_at: paidAt,
+        updated_at: paidAt,
+      })
+      .eq("id", order.id)
+      .eq("status", "pending");
 
     if (orderUpdateError) {
       throw new Error(
@@ -96,34 +99,35 @@ export async function POST(
     const fakePaymentId =
       `dev_${order.id}`;
 
-    const { error: paymentError } =
-      await supabaseAdmin
-        .from("payments")
-        .upsert(
-          {
-            order_id: order.id,
-            provider: "development",
-            method: "test",
-            provider_payment_id:
-              fakePaymentId,
-            amount_cents:
-              order.total_cents,
-            provider_fee_cents: 0,
-            customer_fee_cents: 0,
-            status: "paid",
-            paid_at: paidAt,
-            metadata: {
-              development: true,
-              note:
-                "Development payment. No real money was processed.",
-            },
-            updated_at: paidAt,
+    const {
+      error: paymentError,
+    } = await supabaseAdmin
+      .from("payments")
+      .upsert(
+        {
+          order_id: order.id,
+          provider: "development",
+          method: "test",
+          provider_payment_id:
+            fakePaymentId,
+          amount_cents:
+            order.total_cents,
+          provider_fee_cents: 0,
+          customer_fee_cents: 0,
+          status: "paid",
+          paid_at: paidAt,
+          metadata: {
+            development: true,
+            note:
+              "Development payment. No real money was processed.",
           },
-          {
-            onConflict:
-              "provider_payment_id",
-          }
-        );
+          updated_at: paidAt,
+        },
+        {
+          onConflict:
+            "provider_payment_id",
+        }
+      );
 
     if (paymentError) {
       throw new Error(
@@ -146,6 +150,17 @@ export async function POST(
         order.order_number,
       ticketCount:
         result.tickets.length,
+      tickets: result.tickets.map(
+        (item) => ({
+          id: item.ticket.id,
+          ticketNumber:
+            item.ticket.ticket_number,
+          claimToken:
+            item.claimToken,
+          claimExpiresAt:
+            item.claimExpiresAt,
+        })
+      ),
     });
   } catch (error) {
     console.error(

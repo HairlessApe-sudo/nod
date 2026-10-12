@@ -1,9 +1,11 @@
 import Link from "next/link";
-import { supabase } from "@/lib/supabase";
+import { supabaseAdmin } from "@/lib/supabase-admin";
 
 type PageProps = {
   searchParams: Promise<{
     order?: string;
+    claim?: string;
+    claimExpiresAt?: string;
   }>;
 };
 
@@ -21,7 +23,7 @@ export default async function CheckoutSuccessPage({
     | null = null;
 
   if (params.order) {
-    const { data } = await supabase
+    const { data } = await supabaseAdmin
       .from("orders")
       .select(`
         order_number,
@@ -75,10 +77,7 @@ export default async function CheckoutSuccessPage({
 
                 <span className="font-semibold">
                   €
-                  {(
-                    order.total_cents /
-                    100
-                  ).toFixed(2)}
+                  {(order.total_cents / 100).toFixed(2)}
                 </span>
               </div>
 
@@ -92,6 +91,38 @@ export default async function CheckoutSuccessPage({
                 </p>
               </div>
             </div>
+
+            {params.claim && (
+              <div className="mt-8 rounded-2xl border border-white/10 bg-white/[0.03] p-6">
+                <h2 className="text-xl font-bold">
+                  Your ticket
+                </h2>
+
+                <p className="mt-2 text-gray-400">
+                  If this ticket is for you, claim it
+                  to add it to your NOD account.
+                </p>
+
+                <Link
+                  href={`/claim-ticket?token=${encodeURIComponent(
+                    params.claim
+                  )}`}
+                  className="mt-5 inline-block rounded-xl bg-white px-6 py-3 font-semibold text-black transition hover:bg-gray-200"
+                >
+                  Claim this ticket
+                </Link>
+
+                {params.claimExpiresAt && (
+                  <p className="mt-3 text-xs text-gray-500">
+                    This claim link expires on{" "}
+                    {new Date(
+                      params.claimExpiresAt
+                    ).toLocaleString("nl-NL")}
+                    .
+                  </p>
+                )}
+              </div>
+            )}
 
             <p className="mt-6 text-sm text-gray-500">
               DEVELOPMENT MODE — no real payment was

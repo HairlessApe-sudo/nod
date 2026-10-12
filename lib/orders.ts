@@ -125,14 +125,16 @@ export async function fulfillOrder(
       (item) => item.ticket_type_id
     );
 
-  const { data: ticketTypes, error: ticketTypesError } =
-    await supabaseAdmin
-      .from("ticket_types")
-      .select(`
-        id,
-        event_id
-      `)
-      .in("id", ticketTypeIds);
+  const {
+    data: ticketTypes,
+    error: ticketTypesError,
+  } = await supabaseAdmin
+    .from("ticket_types")
+    .select(`
+      id,
+      event_id
+    `)
+    .in("id", ticketTypeIds);
 
   if (ticketTypesError) {
     throw new Error(
@@ -186,20 +188,22 @@ export async function fulfillOrder(
     // tickets.
     // ------------------------------------------------------
 
-    const { data: existingTickets, error: existingError } =
-      await supabaseAdmin
-        .from("tickets")
-        .select(`
-          id,
-          ticket_number,
-          holder_first_name,
-          holder_last_name
-        `)
-        .eq("order_id", order.id)
-        .eq(
-          "order_item_id",
-          orderItem.id
-        );
+    const {
+      data: existingTickets,
+      error: existingError,
+    } = await supabaseAdmin
+      .from("tickets")
+      .select(`
+        id,
+        ticket_number,
+        holder_first_name,
+        holder_last_name
+      `)
+      .eq("order_id", order.id)
+      .eq(
+        "order_item_id",
+        orderItem.id
+      );
 
     if (existingError) {
       throw new Error(
@@ -207,8 +211,8 @@ export async function fulfillOrder(
       );
     }
 
-    const alreadyExists =
-      existingTickets?.some(
+    const existing =
+      existingTickets?.find(
         (ticket) =>
           ticket.holder_first_name ===
             holder.first_name &&
@@ -216,19 +220,12 @@ export async function fulfillOrder(
             holder.last_name
       );
 
-    if (alreadyExists) {
-      const existing =
-        existingTickets?.find(
-          (ticket) =>
-            ticket.holder_first_name ===
-              holder.first_name &&
-            ticket.holder_last_name ===
-              holder.last_name
-        );
-
-      if (existing) {
-        tickets.push(existing);
-      }
+    if (existing) {
+      tickets.push({
+        ticket: existing,
+        claimToken: null,
+        claimExpiresAt: null,
+      });
 
       continue;
     }
@@ -258,9 +255,12 @@ export async function fulfillOrder(
         },
       });
 
-    tickets.push(
-      result.ticket
-    );
+    tickets.push({
+      ticket: result.ticket,
+      claimToken: result.claimToken,
+      claimExpiresAt:
+        result.claimExpiresAt,
+    });
   }
 
   return {
