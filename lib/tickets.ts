@@ -13,12 +13,14 @@ export type TicketHolderInput = {
 export async function createTicketForHolder({
   orderId,
   orderItemId,
+  orderHolderId,
   ticketTypeId,
   eventId,
   holder,
 }: {
   orderId: string;
   orderItemId: string;
+  orderHolderId: string;
   ticketTypeId: string;
   eventId: string;
   holder: TicketHolderInput;
@@ -32,14 +34,6 @@ export async function createTicketForHolder({
 
   const email = holder.email?.trim().toLowerCase() || null;
   const phone = holder.phone?.trim() || null;
-
-  // ----------------------------------------------------------
-  // Create a player record.
-  //
-  // We deliberately do NOT automatically match an existing
-  // person by email. The player can claim/link their account
-  // later using the secure ticket claim process.
-  // ----------------------------------------------------------
 
   const { data: person, error: personError } =
     await supabaseAdmin
@@ -62,29 +56,23 @@ export async function createTicketForHolder({
     );
   }
 
-  // ----------------------------------------------------------
-  // Create the ticket
-  // ----------------------------------------------------------
-
   const { data: ticket, error: ticketError } =
     await supabaseAdmin
       .from("tickets")
       .insert({
         order_id: orderId,
         order_item_id: orderItemId,
+        order_holder_id: orderHolderId,
         ticket_type_id: ticketTypeId,
         event_id: eventId,
-
         holder_id: person.id,
         holder_first_name: firstName,
         holder_last_name: lastName,
         holder_email: email,
         holder_phone: phone,
-
         dietary_requirements:
           holder.dietaryRequirements?.trim() ||
           "No restrictions",
-
         status: "valid",
       })
       .select(`
@@ -99,7 +87,6 @@ export async function createTicketForHolder({
       .single();
 
   if (ticketError || !ticket) {
-    // Clean up the person record because ticket creation failed.
     await supabaseAdmin
       .from("people")
       .delete()
@@ -111,10 +98,6 @@ export async function createTicketForHolder({
       }`
     );
   }
-
-  // ----------------------------------------------------------
-  // Generate secure claim token
-  // ----------------------------------------------------------
 
   const claim = await createTicketClaimToken(ticket.id);
 

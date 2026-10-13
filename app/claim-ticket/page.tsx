@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
+import { Suspense, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 
 type ClaimResult = {
@@ -23,21 +23,22 @@ type ClaimResult = {
   error?: string;
 };
 
-export default function ClaimTicketPage() {
+function ClaimTicketContent() {
   const searchParams = useSearchParams();
-
   const token = searchParams.get("token");
 
-  const [message, setMessage] =
-    useState("Checking your account...");
+  const [message, setMessage] = useState(
+    "Checking your account..."
+  );
 
   const [result, setResult] =
     useState<ClaimResult | null>(null);
 
-  const [loading, setLoading] =
-    useState(true);
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    let cancelled = false;
+
     async function claimTicket() {
       if (!token) {
         setMessage(
@@ -47,27 +48,26 @@ export default function ClaimTicketPage() {
         return;
       }
 
-      // --------------------------------------------------
-      // Check whether the player is logged in
-      // --------------------------------------------------
-
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-
-      if (!session) {
-        setMessage(
-          "You need to log in before you can claim this ticket."
-        );
-        setLoading(false);
-        return;
-      }
-
-      // --------------------------------------------------
-      // Claim ticket
-      // --------------------------------------------------
-
       try {
+        const {
+          data: { session },
+          error: sessionError,
+        } = await supabase.auth.getSession();
+
+        if (sessionError) {
+          throw new Error(
+            "Unable to check your login session."
+          );
+        }
+
+        if (!session) {
+          setMessage(
+            "You need to log in before you can claim this ticket."
+          );
+          setLoading(false);
+          return;
+        }
+
         const response = await fetch(
           "/api/tickets/claim",
           {
@@ -76,9 +76,7 @@ export default function ClaimTicketPage() {
               "Content-Type": "application/json",
               Authorization: `Bearer ${session.access_token}`,
             },
-            body: JSON.stringify({
-              token,
-            }),
+            body: JSON.stringify({ token }),
           }
         );
 
@@ -86,27 +84,36 @@ export default function ClaimTicketPage() {
 
         if (!response.ok) {
           throw new Error(
-            data.error ||
-              "Unable to claim ticket."
+            data.error || "Unable to claim ticket."
           );
         }
 
-        setResult(data);
-        setMessage(
-          "Your ticket has been successfully claimed."
-        );
+        if (!cancelled) {
+          setResult(data);
+          setMessage(
+            "Your ticket has been successfully claimed."
+          );
+        }
       } catch (error) {
-        setMessage(
-          error instanceof Error
-            ? error.message
-            : "Unable to claim ticket."
-        );
+        if (!cancelled) {
+          setMessage(
+            error instanceof Error
+              ? error.message
+              : "Unable to claim ticket."
+          );
+        }
       } finally {
-        setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+        }
       }
     }
 
     claimTicket();
+
+    return () => {
+      cancelled = true;
+    };
   }, [token]);
 
   return (
@@ -147,15 +154,13 @@ export default function ClaimTicketPage() {
 
             {result.event && (
               <div className="mt-8 rounded-2xl border border-white/10 bg-white/[0.03] p-6 text-left">
-                <div>
-                  <p className="text-sm text-gray-500">
-                    Event
-                  </p>
+                <p className="text-sm text-gray-500">
+                  Event
+                </p>
 
-                  <p className="mt-1 text-xl font-semibold">
-                    {result.event.name}
-                  </p>
-                </div>
+                <p className="mt-1 text-xl font-semibold">
+                  {result.event.name}
+                </p>
 
                 {result.player && (
                   <div className="mt-5">
@@ -232,5 +237,21 @@ export default function ClaimTicketPage() {
         )}
       </div>
     </main>
+  );
+}
+
+export default function ClaimTicketPage() {
+  return (
+    <Suspense
+      fallback={
+        <main className="min-h-screen bg-[#09090b] px-6 py-16 text-center text-white">
+          <h1 className="mt-8 text-3xl font-bold">
+            Loading ticket claim...
+          </h1>
+        </main>
+      }
+    >
+      <ClaimTicketContent />
+    </Suspense>
   );
 }

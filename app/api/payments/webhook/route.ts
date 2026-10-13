@@ -373,20 +373,15 @@ export async function POST(
       );
     }
 
+
     // --------------------------------------------------------
-    // Create tickets.
-    //
-    // Before creating each ticket we check whether this
-    // order item/holder combination already exists.
+    // Create tickets using the exact order-holder relationship.
     // --------------------------------------------------------
 
     for (const holder of holders) {
-      const orderItem =
-        orderItems?.find(
-          (item) =>
-            item.id ===
-            holder.order_item_id
-        );
+      const orderItem = orderItems?.find(
+        (item) => item.id === holder.order_item_id
+      );
 
       if (!orderItem) {
         throw new Error(
@@ -394,12 +389,9 @@ export async function POST(
         );
       }
 
-      const ticketType =
-        ticketTypes?.find(
-          (ticket) =>
-            ticket.id ===
-            orderItem.ticket_type_id
-        );
+      const ticketType = ticketTypes?.find(
+        (ticket) => ticket.id === orderItem.ticket_type_id
+      );
 
       if (!ticketType) {
         throw new Error(
@@ -407,25 +399,18 @@ export async function POST(
         );
       }
 
-      // Check whether this holder already has a ticket.
-      const { data: existingTicket } =
+      const { data: existingTicket, error: existingError } =
         await supabaseAdmin
           .from("tickets")
           .select("id")
-          .eq("order_id", order.id)
-          .eq(
-            "order_item_id",
-            holder.order_item_id
-          )
-          .eq(
-            "holder_first_name",
-            holder.first_name
-          )
-          .eq(
-            "holder_last_name",
-            holder.last_name
-          )
+          .eq("order_holder_id", holder.id)
           .maybeSingle();
+
+      if (existingError) {
+        throw new Error(
+          `Unable to check existing ticket for holder ${holder.id}: ${existingError.message}`
+        );
+      }
 
       if (existingTicket) {
         continue;
@@ -433,28 +418,21 @@ export async function POST(
 
       await createTicketForHolder({
         orderId: order.id,
-        orderItemId:
-          holder.order_item_id,
-        ticketTypeId:
-          ticketType.id,
-        eventId:
-          ticketType.event_id,
+        orderItemId: holder.order_item_id,
+        orderHolderId: holder.id,
+        ticketTypeId: ticketType.id,
+        eventId: ticketType.event_id,
         holder: {
-          firstName:
-            holder.first_name,
-          lastName:
-            holder.last_name,
-          email:
-            holder.email ?? undefined,
-          phone:
-            holder.phone ?? undefined,
-          dietaryRequirements:
-            holder.dietary_requirements,
-          isPurchaser:
-            holder.is_purchaser,
+          firstName: holder.first_name,
+          lastName: holder.last_name,
+          email: holder.email ?? undefined,
+          phone: holder.phone ?? undefined,
+          dietaryRequirements: holder.dietary_requirements,
+          isPurchaser: holder.is_purchaser,
         },
       });
     }
+
 
     return new NextResponse("OK", {
       status: 200,
