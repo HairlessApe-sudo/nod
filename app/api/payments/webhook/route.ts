@@ -1,9 +1,12 @@
+
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
-import { createTicketForHolder } from "@/lib/tickets";
+import {
+  encryptClaimEmailPayload,
+  generateTicketClaimData,
+} from "@/lib/ticket-claims";
 
-const MOLLIE_API_URL =
-  "https://api.mollie.com/v2/payments";
+const MOLLIE_API_URL = "https://api.mollie.com/v2/payments";
 
 type MolliePayment = {
   id: string;
@@ -20,52 +23,38 @@ type MolliePayment = {
   };
 };
 
-function centsFromMollieValue(
-  value: string
-) {
-  return Math.round(
-    Number.parseFloat(value) * 100
-  );
+type FulfilledTicket = {
+  ticket_id: string;
+  ticket_number: number;
+  order_holder_id: string;
+  claim_token_expires_at: string | null;
+  newly_created: boolean;
+};
+
+function centsFromMollieValue(value: string): number {
+  return Math.round(Number.parseFloat(value) * 100);
 }
 
-export async function POST(
-  request: NextRequest
-) {
+export async function POST(request: NextRequest) {
   try {
-    const mollieApiKey =
-      process.env.MOLLIE_API_KEY;
+    const mollieApiKey = process.env.MOLLIE_API_KEY;
 
     if (!mollieApiKey) {
-      throw new Error(
-        "Missing MOLLIE_API_KEY"
-      );
+      throw new Error("Missing MOLLIE_API_KEY");
     }
 
-    // Mollie sends the payment ID as form data.
-    const formData =
-      await request.formData();
-
-    const paymentId = String(
-      formData.get("id") ?? ""
-    ).trim();
+    const formData = await request.formData();
+    const paymentId = String(formData.get("id") ?? "").trim();
 
     if (!paymentId) {
-      return new NextResponse(
-        "Missing payment ID",
-        { status: 400 }
-      );
+      return new NextResponse("Missing payment ID", {
+        status: 400,
+      });
     }
 
-    // --------------------------------------------------------
-    // IMPORTANT:
-    // Fetch the payment directly from Mollie.
-    // Never trust the webhook itself as proof of payment.
-    // --------------------------------------------------------
-
+    // Verify the payment directly with Mollie.
     const mollieResponse = await fetch(
-      `${MOLLIE_API_URL}/${encodeURIComponent(
-        paymentId
-      )}`,
+      `${MOLLIE_API_URL}/${encodeURIComponent(paymentId)}`,
       {
         headers: {
           Authorization: `Bearer ${mollieApiKey}`,
@@ -81,21 +70,15 @@ export async function POST(
         await mollieResponse.text()
       );
 
-      return new NextResponse(
-        "Unable to verify payment",
-        { status: 502 }
-      );
+      return new NextResponse("Unable to verify payment", {
+        status: 502,
+      });
     }
 
     const payment =
       (await mollieResponse.json()) as MolliePayment;
 
-    // --------------------------------------------------------
-    // Find our order
-    // --------------------------------------------------------
-
-    const orderId =
-      payment.metadata?.order_id;
+    const orderId = payment.metadata?.order_id;
 
     if (!orderId) {
       console.error(
@@ -103,349 +86,288 @@ export async function POST(
         paymentId
       );
 
-      return new NextResponse(
-        "Payment has no order reference",
-        { status: 400 }
-      );
+      return new NextResponse("Payment has no order reference", {
+        status: 400,
+      });
     }
 
     const { data: order, error: orderError } =
       await supabaseAdmin
         .from("orders")
-        .select(`
-          id,
-          order_number,
-          status,
-          total_cents,
-          mollie_payment_id
-        `)
+        .select(
+          "id, order_number, status, total_cents, customer_email, mollie_payment_id"
+        )
         .eq("id", orderId)
-        .single();
+        .maybeSingle();
 
-    if (orderError || !order) {
-      console.error(
-        "NOD order not found:",
-        orderId
-      );
-
-      return new NextResponse(
-        "Order not found",
-        { status: 404 }
+    if (orderError) {
+      throw new Error(
+        `Unable to retrieve order: ${orderError.message}`
       );
     }
 
-    // --------------------------------------------------------
-    // Store / update payment record
-    // --------------------------------------------------------
+    if (!order) {
+      console.error("NOD order not found:", orderId);
 
-    const paymentStatusMap: Record<
-      string,
-      string
-    > = {
-      open: "pending",
-      pending: "pending",
-      authorized: "paid",
-      paid: "paid",
-      failed: "failed",
-      canceled: "cancelled",
-      expired: "cancelled",
-    };
+      return new NextResponse("Order not found", {
+        status: 404,
+      });
+    }
 
-    const localPaymentStatus =
-      paymentStatusMap[payment.status] ??
-      "pending";
+    const amountCents = centsFromMollieValue(
+      payment.amount.value
+    );
 
-    const amountCents =
-      centsFromMollieValue(
-        payment.amount.value
+    if (
+      payment.amount.currency !== "EUR" ||
+      !Number.isFinite(amountCents) ||
+      amountCents <= 0
+    ) {
+      console.error(
+        "Invalid Mollie payment amount or currency",
+        {
+          orderId: order.id,
+          currency: payment.amount.currency,
+          amount: payment.amount.value,
+        }
       );
 
-    const { error: paymentUpsertError } =
-      await supabaseAdmin
+      return new NextResponse(
+        "Invalid payment amount or currency",
+        { status: 400 }
+      );
+    }
+
+    // Non-successful payments are recorded, but never issue tickets.
+    if (payment.status !== "paid") {
+      const statusMap: Record<string, string> = {
+        open: "pending",
+        pending: "pending",
+        authorized: "pending",
+        failed: "failed",
+        canceled: "cancelled",
+        expired: "cancelled",
+      };
+
+      const localStatus =
+        statusMap[payment.status] ?? "pending";
+
+      const {
+        data: existingPayment,
+        error: existingPaymentError,
+      } = await supabaseAdmin
+        .from("payments")
+        .select("id, status")
+        .eq("provider_payment_id", payment.id)
+        .maybeSingle();
+
+      if (existingPaymentError) {
+        throw new Error(
+          `Unable to check existing payment: ${existingPaymentError.message}`
+        );
+      }
+
+      // Never downgrade a payment already recorded as successful.
+      if (existingPayment?.status === "paid") {
+        return new NextResponse("OK", { status: 200 });
+      }
+
+      const { error: paymentError } = await supabaseAdmin
         .from("payments")
         .upsert(
           {
             order_id: order.id,
             provider: "mollie",
             method: payment.method ?? null,
-            provider_payment_id:
-              payment.id,
+            provider_payment_id: payment.id,
             amount_cents: amountCents,
             provider_fee_cents: 0,
             customer_fee_cents: 0,
-            status: localPaymentStatus,
-            paid_at:
-              payment.paidAt ?? null,
+            status: localStatus,
+            paid_at: null,
             metadata: payment,
-            updated_at:
-              new Date().toISOString(),
+            updated_at: new Date().toISOString(),
           },
-          {
-            onConflict:
-              "provider_payment_id",
-          }
+          { onConflict: "provider_payment_id" }
         );
 
-    if (paymentUpsertError) {
-      console.error(
-        paymentUpsertError
-      );
+      if (paymentError) {
+        throw new Error(
+          `Unable to record payment: ${paymentError.message}`
+        );
+      }
 
-      return new NextResponse(
-        "Unable to record payment",
-        { status: 500 }
-      );
+      return new NextResponse("OK", { status: 200 });
     }
 
-    // --------------------------------------------------------
-    // Payment isn't successful yet.
-    // Nothing else to do.
-    // --------------------------------------------------------
+    // Verify the amount before allowing fulfillment.
+    if (amountCents !== order.total_cents) {
+      console.error("PAYMENT AMOUNT MISMATCH", {
+        orderId: order.id,
+        expected: order.total_cents,
+        received: amountCents,
+      });
 
-    if (payment.status !== "paid") {
-      return new NextResponse("OK", {
-        status: 200,
+      return new NextResponse("Payment amount mismatch", {
+        status: 400,
       });
     }
 
-    // --------------------------------------------------------
-    // Verify the amount.
-    // --------------------------------------------------------
-
-    if (
-      amountCents !== order.total_cents
-    ) {
+    if (!["pending", "paid"].includes(order.status)) {
       console.error(
-        "PAYMENT AMOUNT MISMATCH",
+        "Cannot fulfill order from current status",
         {
           orderId: order.id,
-          expected: order.total_cents,
-          received: amountCents,
+          status: order.status,
         }
       );
 
-      return new NextResponse(
-        "Payment amount mismatch",
-        { status: 400 }
-      );
-    }
-
-    // --------------------------------------------------------
-    // Idempotency:
-    // If the order is already paid, do not issue tickets
-    // again.
-    // --------------------------------------------------------
-
-    if (order.status === "paid") {
-      return new NextResponse("OK", {
-        status: 200,
+      return new NextResponse("Order cannot be fulfilled", {
+        status: 409,
       });
     }
-
-    // --------------------------------------------------------
-    // Mark order paid
-    // --------------------------------------------------------
-
-    const { error: orderUpdateError } =
-      await supabaseAdmin
-        .from("orders")
-        .update({
-          status: "paid",
-          paid_at:
-            payment.paidAt ??
-            new Date().toISOString(),
-          mollie_payment_id:
-            payment.id,
-          updated_at:
-            new Date().toISOString(),
-        })
-        .eq("id", order.id)
-        .eq("status", "pending");
-
-    if (orderUpdateError) {
-      console.error(
-        orderUpdateError
-      );
-
-      return new NextResponse(
-        "Unable to update order",
-        { status: 500 }
-      );
-    }
-
-    // --------------------------------------------------------
-    // Retrieve order holders
-    // --------------------------------------------------------
 
     const { data: holders, error: holdersError } =
       await supabaseAdmin
         .from("order_holders")
-        .select(`
-          id,
-          order_id,
-          order_item_id,
-          sequence_number,
-          first_name,
-          last_name,
-          email,
-          phone,
-          dietary_requirements,
-          is_purchaser
-        `)
-        .eq("order_id", order.id)
-        .order("sequence_number", {
-          ascending: true,
-        });
+        .select("id")
+        .eq("order_id", order.id);
 
     if (holdersError) {
-      console.error(
-        holdersError
-      );
-
-      return new NextResponse(
-        "Unable to retrieve players",
-        { status: 500 }
+      throw new Error(
+        `Unable to retrieve order holders: ${holdersError.message}`
       );
     }
 
     if (!holders?.length) {
-      console.error(
-        "Paid order has no holders:",
-        order.id
-      );
-
-      return new NextResponse(
-        "Paid order has no players",
-        { status: 500 }
-      );
+      throw new Error("Paid order has no ticket holders.");
     }
 
-    // --------------------------------------------------------
-    // Retrieve order items so we know event/ticket type.
-    // --------------------------------------------------------
-
-    const { data: orderItems, error: itemsError } =
+    // Find holders whose tickets have not yet been created.
+    const { data: existingTickets, error: ticketsError } =
       await supabaseAdmin
-        .from("order_items")
-        .select(`
-          id,
-          order_id,
-          ticket_type_id,
-          quantity
-        `)
-        .eq("order_id", order.id);
+        .from("tickets")
+        .select("order_holder_id")
+        .in(
+          "order_holder_id",
+          holders.map((holder) => holder.id)
+        );
 
-    if (itemsError) {
-      console.error(itemsError);
-
-      return new NextResponse(
-        "Unable to retrieve order items",
-        { status: 500 }
+    if (ticketsError) {
+      throw new Error(
+        `Unable to retrieve existing tickets: ${ticketsError.message}`
       );
     }
 
-    // --------------------------------------------------------
-    // Retrieve ticket types / events
-    // --------------------------------------------------------
+    const existingHolderIds = new Set(
+      (existingTickets ?? []).map(
+        (ticket) => ticket.order_holder_id
+      )
+    );
 
-    const ticketTypeIds =
-      orderItems?.map(
-        (item) => item.ticket_type_id
-      ) ?? [];
+    // Generate claim data only for holders still needing tickets.
+    const claimsByHolder = new Map<
+      string,
+      ReturnType<typeof generateTicketClaimData>
+    >();
 
-    const { data: ticketTypes, error: ticketTypesError } =
-      await supabaseAdmin
-        .from("ticket_types")
-        .select(`
-          id,
-          event_id
-        `)
-        .in("id", ticketTypeIds);
+    const claims = holders
+      .filter((holder) => !existingHolderIds.has(holder.id))
+      .map((holder) => {
+        const claim = generateTicketClaimData();
+        claimsByHolder.set(holder.id, claim);
 
-    if (ticketTypesError) {
-      console.error(
-        ticketTypesError
-      );
-
-      return new NextResponse(
-        "Unable to retrieve ticket types",
-        { status: 500 }
-      );
-    }
-
-
-    // --------------------------------------------------------
-    // Create tickets using the exact order-holder relationship.
-    // --------------------------------------------------------
-
-    for (const holder of holders) {
-      const orderItem = orderItems?.find(
-        (item) => item.id === holder.order_item_id
-      );
-
-      if (!orderItem) {
-        throw new Error(
-          `Missing order item for holder ${holder.id}`
-        );
-      }
-
-      const ticketType = ticketTypes?.find(
-        (ticket) => ticket.id === orderItem.ticket_type_id
-      );
-
-      if (!ticketType) {
-        throw new Error(
-          `Missing ticket type for order item ${orderItem.id}`
-        );
-      }
-
-      const { data: existingTicket, error: existingError } =
-        await supabaseAdmin
-          .from("tickets")
-          .select("id")
-          .eq("order_holder_id", holder.id)
-          .maybeSingle();
-
-      if (existingError) {
-        throw new Error(
-          `Unable to check existing ticket for holder ${holder.id}: ${existingError.message}`
-        );
-      }
-
-      if (existingTicket) {
-        continue;
-      }
-
-      await createTicketForHolder({
-        orderId: order.id,
-        orderItemId: holder.order_item_id,
-        orderHolderId: holder.id,
-        ticketTypeId: ticketType.id,
-        eventId: ticketType.event_id,
-        holder: {
-          firstName: holder.first_name,
-          lastName: holder.last_name,
-          email: holder.email ?? undefined,
-          phone: holder.phone ?? undefined,
-          dietaryRequirements: holder.dietary_requirements,
-          isPurchaser: holder.is_purchaser,
-        },
+        return {
+          holderId: holder.id,
+          tokenHash: claim.tokenHash,
+          createdAt: claim.createdAt,
+          expiresAt: claim.expiresAt,
+        };
       });
+
+    // Encrypt claim links for the email outbox.
+    // No email payload is needed when all tickets already exist.
+    const encryptedPayload =
+      claims.length > 0
+        ? encryptClaimEmailPayload({
+            orderId: order.id,
+            orderNumber: Number(order.order_number),
+            recipientEmail: order.customer_email,
+            tickets: claims.map((claim) => {
+              const generatedClaim = claimsByHolder.get(
+                claim.holderId
+              );
+
+              if (!generatedClaim) {
+                throw new Error(
+                  `Missing claim data for holder ${claim.holderId}.`
+                );
+              }
+
+              return {
+                orderHolderId: claim.holderId,
+                token: generatedClaim.token,
+                expiresAt: claim.expiresAt,
+              };
+            }),
+          })
+        : null;
+
+    // Atomically record payment, fulfil tickets and queue the email.
+    const {
+      data: tickets,
+      error: fulfillmentError,
+    } = await supabaseAdmin.rpc(
+      "fulfill_paid_order_with_email",
+      {
+        p_order_id: order.id,
+        p_provider: "mollie",
+        p_provider_payment_id: payment.id,
+        p_method: payment.method ?? null,
+        p_amount_cents: amountCents,
+        p_provider_fee_cents: 0,
+        p_customer_fee_cents: 0,
+        p_payment_metadata: payment,
+        p_paid_at: payment.paidAt ?? new Date().toISOString(),
+        p_claims: claims,
+        p_encrypted_payload:
+          encryptedPayload?.encryptedPayload ?? null,
+        p_encryption_key_version:
+          encryptedPayload?.keyVersion ?? 1,
+      }
+    );
+
+    if (fulfillmentError) {
+      throw new Error(
+        `Unable to fulfill order: ${fulfillmentError.message}`
+      );
     }
 
+    if (!tickets?.length) {
+      throw new Error(
+        "Fulfillment completed without returning any tickets."
+      );
+    }
 
-    return new NextResponse("OK", {
-      status: 200,
+    const fulfilledTickets =
+      tickets as FulfilledTicket[];
+
+    console.info("Mollie order fulfillment completed", {
+      orderId: order.id,
+      orderNumber: order.order_number,
+      ticketCount: fulfilledTickets.length,
+      newlyCreatedCount: fulfilledTickets.filter(
+        (ticket) => ticket.newly_created
+      ).length,
+      emailQueued: claims.length > 0,
     });
-  } catch (error) {
-    console.error(
-      "Mollie webhook error:",
-      error
-    );
 
-    return new NextResponse(
-      "Webhook processing failed",
-      { status: 500 }
-    );
+    return new NextResponse("OK", { status: 200 });
+  } catch (error) {
+    console.error("Mollie webhook error:", error);
+
+    return new NextResponse("Webhook processing failed", {
+      status: 500,
+    });
   }
 }
