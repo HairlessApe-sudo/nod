@@ -1,9 +1,19 @@
 "use client";
 
-import { FormEvent, useState } from "react";
+import Link from "next/link";
+import { FormEvent, Suspense, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "@/lib/supabase";
+import { authReturnHref, getTabStorage } from "@/lib/claim-auth-return";
+import { signUpForClaim } from "@/lib/claim-auth-flow";
 
-export default function SignupPage() {
+function SignupContent() {
+  const router = useRouter();
+  const query = useSearchParams();
+  const handles = query.getAll("return");
+  const handle = handles.length === 1 ? handles[0] : null;
+  const inFlight = useRef(false);
+  const [confirmationRequired, setConfirmationRequired] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
@@ -12,37 +22,21 @@ export default function SignupPage() {
 
   async function handleSignup(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-
+    if (inFlight.current || confirmationRequired) return;
+    inFlight.current = true;
     setLoading(true);
     setMessage("");
-
-    const { data, error } = await supabase.auth.signUp({
-      email,
-      password,
-      options: {
-        data: {
-          full_name: name,
-        },
-      },
-    });
-
-    if (error) {
-      setMessage(error.message);
+    try {
+      const result = await signUpForClaim(supabase.auth, { email, password, name }, getTabStorage(), handle);
+      if (result.kind === "authenticated") router.replace(result.target);
+      else if (result.kind === "confirmation_required") {
+        setConfirmationRequired(true);
+        setPassword("");
+      } else setMessage(result.message);
+    } finally {
+      inFlight.current = false;
       setLoading(false);
-      return;
     }
-
-    if (!data.user) {
-      setMessage("Account creation failed.");
-      setLoading(false);
-      return;
-    }
-
-    setMessage(
-      "Account created. Check your email if email confirmation is enabled."
-    );
-
-    setLoading(false);
   }
 
   return (
@@ -62,6 +56,7 @@ export default function SignupPage() {
           </p>
 
           <form
+            hidden={confirmationRequired}
             onSubmit={handleSignup}
             className="mt-8 space-y-5"
           >
@@ -130,24 +125,33 @@ export default function SignupPage() {
 
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || confirmationRequired}
               className="w-full rounded-lg bg-white px-4 py-3 font-semibold text-black hover:bg-zinc-200 disabled:opacity-50"
             >
               {loading ? "Creating account..." : "Create account"}
             </button>
           </form>
+          {confirmationRequired && <div role="status" className="mt-6 rounded-xl border border-zinc-700 p-4 text-zinc-300">
+            Check your email to confirm your account. After confirming, return to this tab and sign in below{handle ? " to continue your claim" : ""}.
+            {handle && " Keep the original ticket link if you change browsers or tabs."}
+          </div>}
 
           <p className="mt-6 text-center text-sm text-zinc-500">
             Already have an account?{" "}
-            <a
-              href="/login"
+            <Link
+              href={authReturnHref("/login", handle)}
+              prefetch={false}
               className="text-white hover:underline"
             >
               Sign in
-            </a>
+            </Link>
           </p>
         </div>
       </div>
     </main>
   );
+}
+
+export default function SignupPage() {
+  return <Suspense fallback={<main className="min-h-screen bg-zinc-950 p-12 text-white">Loading registration...</main>}><SignupContent /></Suspense>;
 }

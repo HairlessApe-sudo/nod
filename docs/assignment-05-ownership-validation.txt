@@ -1,0 +1,293 @@
+NOD — Assignment 05: Ownership Security Validation and Development Baseline
+Date: November 13, 2026
+Repository: <LOCAL_WORKSPACE>/NOD
+Branch: main
+HEAD: 78166fea69721b400a4b55a5fb0f4a00d3580911
+Status: local validation passed; database migration remains UNAPPLIED.
+No separate cloud project or local database has been created or started.
+
+1. Security review results
+
+The proposed ownership boundary addresses the original authorization flaw by
+removing browser table/column mutation privileges, restoring UPDATE only on
+full_name/phone, retiring UUID-only linkage, guarding final ownership changes,
+and making token-bound linkage/consumption one service-only transaction.
+The server derives the actor from Auth verification rather than request fields.
+This is a locally reviewed implementation, NOT an assertion that hosted users
+are protected already: production still has the previous schema/permissions.
+
+Preservation review against captured Assignment 03/04 schema definitions:
+  - Registration: existing postgres-owned SECURITY DEFINER handle_new_user inserts
+    id/full_name/phone, not person_id; it is not replaced. A null initial link is
+    accepted by the new guard. Actual Auth/signup runtime remains untested.
+  - Authentication: unchanged Supabase Auth verification and browser auth flow.
+    Unit tests deny invalid sessions and accompanying Auth errors before the RPC.
+  - Profile edits: full_name/phone remain allowed under existing self-row RLS;
+    browser id/person_id/active/timestamp assignments and clears are disallowed.
+    These are grant-contract/model tests, not PostgreSQL authorization execution.
+  - Existing associations: no migration backfill, reset, relinking or destructive
+    DML. Unchanged links pass the guard; matching links permit valid subsequent
+    claims; conflicting links fail. No production account legitimacy was tested.
+  - Claiming/ownership: profile then ticket locks, conditional token consumption,
+    wall-clock expiry and the existing unique ownership index are consistent with
+    the intended atomic ownership boundary. The existing unique claim-hash index
+    makes token lookup unambiguous. New preconditions verify both indexes.
+  - Ticket/history access: underlying people/ticket RLS uses the protected profile
+    pointer. Captured player_event_history metadata has security_invoker=true;
+    its definition and the policies are not weakened. Browser/API regression
+    tests and actual RLS/locking semantics require future local integration.
+
+A narrow confirmed failure-handling defect was fixed:
+  app/api/tickets/claim/route.ts previously returned HTTP 200 for truthy malformed
+  RPC responses, including {} and {success:false}. Five tests first reproduced
+  the issue. The route now requires success:true plus an object ticket with a
+  nonempty string ID before reporting success. Malformed results fail closed
+  with a generic 500; database/Auth exceptions remain sanitized. This is a minimal
+  success-envelope check, not a full runtime validator for every nested field.
+
+2. Automated testing and checks actually executed
+
+  npm test                         PASS — 84 tests, 84 passed, 0 failed
+  npm run typecheck                PASS — no TypeScript errors
+  npm run lint                     PASS — 0 errors, 3 existing warnings
+  npm run build                    PASS — optimized build and page generation
+  npm run test:local:check          PASS — no DB connection/client startup
+  git diff --check / --cached       PASS — staged and unstaged changes
+  Changed/new-file whitespace       PASS — all 20 changed/new files
+  Schema snapshot/source match     PASS — exact selected metadata correspondence
+
+Added/new-source security-pattern scans found only three explicitly synthetic
+unit-test token constants; no production credentials, shell injection, unsafe
+eval/deserialization or interpolated SQL were identified by those patterns.
+These limited scans are not a comprehensive security or Git-history audit.
+
+Tests now cover:
+  - Real transpiled claim route with mocked Supabase/Auth and forbidden network I/O.
+  - Verified actor/hash-only RPC calls, spoofed IDs ignored, malformed JSON/token
+    input, invalid/expired/consumed tokens, repeated claims, ownership conflicts,
+    absent/forbidden RPC, malformed success results, accompanying error/data,
+    thrown transport/Auth failures and sanitized output/logging.
+  - A clearly labelled in-memory transaction SPECIFICATION MODEL driven through
+    the actual route: ordinary-field allowlist, direct ownership assignment/clear
+    denials, unauthorized RPC use, atomic success, same-token/two-account races,
+    different-holder/one-account races, same-holder/two-account races, preservation
+    of matching links, existing-owner rejection, injected failure before commit,
+    and expiry after a staged profile update with no committed partial state.
+  - Static SQL grant/trigger/lock/consumption contracts, unchanged RLS/data,
+    effective privilege preconditions, both unique indexes and browser RLS bypass.
+  - Portable schema-only snapshot compatibility with captured hosted metadata.
+  - Local launcher host/port validation, discarded production credentials and
+    libpq settings, dry-run behavior and refusal without explicit approval.
+  - Repeatable npm commands and Git filename/ignore hygiene.
+
+The model stages its own synthetic state and uses simplified mutexes. Its passing
+race/rollback tests verify expected outcomes and route handling, NOT execution of
+PL/pgSQL, MVCC, real row locks, unique-index contention, grants, RLS or Auth. No
+actual database authorization, claim, mutation, failure-injection or exploit test
+was run against hosted Supabase. SQL fixture tests remain unexecuted.
+
+3. Build, lint and environment findings
+
+The previous missing SUPABASE_SECRET_KEY build blocker is resolved. Production
+build completed after the local changes, including TypeScript, page-data
+collection, static page generation and optimization. No credentials were edited,
+printed or put into this report. The existing homepage may read public nod_config
+while prerendering; no payment, email, worker or claim endpoint was invoked.
+A successful build proves compilation/prerendering, not integration correctness.
+
+All three core Supabase variables are configured (presence checked only):
+  NEXT_PUBLIC_SUPABASE_URL
+  NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+  SUPABASE_SECRET_KEY
+
+Runtime settings absent locally, deliberately not invented or copied:
+  TICKET_CLAIM_ENCRYPTION_KEY
+  CRON_SECRET
+  RESEND_API_KEY
+  RESEND_FROM_EMAIL
+  NEXT_PUBLIC_SITE_URL
+  MOLLIE_API_KEY
+  NOD_SITE_URL
+  PAYMENT_PROVIDER
+These are payment/email/worker runtime readiness gaps, not ownership-build
+failures. Production provider operation/delivery has not been established.
+Presence of the Supabase key is not a live permission/API validation.
+
+The four pre-existing ESLint errors were JSX apostrophes. They were fixed by
+entity escaping only in account and checkout return/success pages. Comparing
+installed-TypeScript output against HEAD proved IDENTICAL emitted JavaScript
+for all three files. No UI behavior or text content was changed.
+Three prior navigation warnings remain in account, login and CheckoutForm.
+
+Local tool baseline: Node v26.4.0, npm 11.17.0, Next.js 16.3.8. Hosting runtime
+configuration/version parity has not been verified and no deployment was made.
+
+4. Migration review and corrections
+
+Reviewed file:
+  supabase/migrations/20261113141232_secure_participant_ownership.sql
+
+The migration uses existing captured table/column/function/index identities.
+Both new functions are SECURITY INVOKER with an empty search_path. The guard
+checks actual CURRENT_USER, not user-controlled JWT/GUC claims. Its trigger is
+AFTER INSERT OR UPDATE so the final row after BEFORE triggers is checked.
+Normal edits retain their existing updated_at trigger and self-row policies.
+Trigger-function execution does not expose an ordinary callable linkage RPC.
+The service-only claim function is not a new SECURITY DEFINER escalation path.
+
+Table-level grants and explicit column grants are revoked before the safe
+allowlist is restored. Both PUBLIC and browser-role RPC grants are removed.
+The service role retains its table privileges; arbitrary UUID linkage is not a
+fallback. DB owners and service credentials remain trusted/high-privilege actors.
+No table/column is invented, existing user data is not rewritten, and no RLS
+policy is dropped or relaxed.
+
+The transaction locks account before ticket, validates and conditionally consumes
+one token, and raises on zero-row consumption. The exception rolls back its
+ownership update. Repeated consumed tokens are denied rather than reapplied.
+The migration's verification block aborts on protected effective grants, inherited
+trusted-role access, missing/invalid/non-immediate ownership uniqueness or
+inactive RLS. Assignment 05 additionally requires the existing unique token-hash
+index and rejects anon/authenticated superuser or BYPASSRLS attributes. These are
+fail-closed preconditions, not schema/index replacements or production changes.
+
+A secret-free snapshot in tests/fixtures/ownership-schema-baseline.json records
+only relevant captured column names, policies, index definitions, signup source
+and history-view options. It is not a complete bootstrap or current live-state
+attestation. No fresh hosted query was needed to reconcile these unchanged
+schema contracts; comparison uses the preserved Assignment 03/04 evidence.
+
+Ordering and rollback:
+  - Existing schema/grants/indexes/signup must exist before this incremental SQL.
+    It cannot initialize an empty project; a complete initial baseline is missing.
+  - After future integration testing and separate release approval, apply the
+    reviewed migration before deploying a route that requires the new RPC.
+    A route-first rollout fails closed with 503; a migration-only interval leaves
+    the old split-write route running. Keep any eventual mixed-version interval
+    controlled. Do not deploy either as part of this assignment.
+  - Preserve hardened grants/guard during an operational rollback. Revoke service
+    EXECUTE to pause claims if separately approved, then fix forward or use a
+    reviewed compatible route. Restoring broad grants reopens the vulnerability.
+  - A rollback does not undo legitimate claims or recover consumed raw tokens.
+    Do not reset users, mass-clear links, revive tokens or restore whole production
+    data merely to revert grants. See the detailed Assignment 04 rollback plan.
+
+5. Future local integration testing, not new cloud infrastructure
+
+Prepared:
+  docs/local-ownership-integration-testing.txt
+  scripts/run-local-ownership-tests.mjs
+  tests/sql/participant-ownership.isolated.sql
+
+The launcher defaults to CHECK ONLY. Execution requires explicit --run plus a
+separate local-approval environment flag. It does not read .env.local, inherit
+hosted libpq/DSN configuration, apply migrations or start services. The SQL
+requires a separately established synthetic-local database marker before any
+fixture writes and rolls table changes back. Sequence changes can survive
+ROLLBACK. Loopback alone cannot prove isolation from a tunnel; operator/runtime
+provenance verification remains mandatory before establishing the marker.
+
+The runbook defines future PostgreSQL 17/Supabase Auth/PostgREST, schema-only
+bootstrap, synthetic fixtures and local credentials. No production backup/data,
+operational queue or API/signing key is required. No local database, Docker,
+extra dependency or cloud project was installed, started or created.
+
+Still unverified and intentionally deferred:
+  - Real SQL parse/application, ACL inheritance, invoker/trigger behavior, signup.
+  - Direct REST/PATCH/INSERT/upsert role denials and own/cross-user RLS visibility.
+  - Real multi-connection row/index lock races and expiry during lock waits.
+  - Mid-transaction failures/zero-row consumption, lock/statement timeouts and
+    disconnect-after-commit recovery without duplicate ownership.
+  - Browser registration/login/profile/claim/ticket/history regression journeys.
+  - Local-only reproducible schema/bootstrap and eventual deployment/rollback.
+
+6. Git and sensitive-file baseline
+
+Branch/HEAD are unchanged. The tree is intentionally dirty; no existing work was
+stashed, reset, overwritten or discarded. Only the migration was added to the
+local Git index for version-control review, not committed or applied. Thus it is
+locally tracked/staged but is not yet part of durable/shared commit history.
+No commit, push, deployment, hosted migration or infrastructure change occurred.
+
+Existing Assignment 04 work retained:
+  app/api/tickets/claim/route.ts
+  docs/assignment-04-participant-ownership.txt
+  supabase/migrations/20261113141232_secure_participant_ownership.sql
+  tests/helpers/load-claim-route.mjs
+  tests/ticket-claim-route.test.mjs
+  tests/participant-ownership-migration.test.mjs
+  tests/sql/participant-ownership.isolated.sql
+
+Assignment 05 additions/updates:
+  app/api/tickets/claim/route.ts — minimal success-envelope validation
+  app/account/page.tsx — JSX escaping only
+  app/checkout/return/page.tsx — JSX escaping only
+  app/checkout/success/page.tsx — JSX escaping only
+  package.json — test/typecheck/local-check scripts, no dependency changes
+  supabase/migrations/20261113141232_secure_participant_ownership.sql — extra guards
+  tests/ticket-claim-route.test.mjs — expanded input/exception/result tests
+  tests/participant-ownership-migration.test.mjs — additional guard assertions
+  tests/sql/participant-ownership.isolated.sql — local-only marker requirement
+  tests/helpers/ownership-transaction-model.mjs — synthetic specification model
+  tests/ownership-transactions.test.mjs — model-backed route scenarios
+  tests/fixtures/ownership-schema-baseline.json — schema-only compatibility facts
+  tests/ownership-schema-compatibility.test.mjs — metadata/ownership compatibility
+  tests/local-ownership-runner.test.mjs — no-connection launcher safety tests
+  tests/development-baseline.test.mjs — command/Git hygiene contracts
+  scripts/run-local-ownership-tests.mjs — prepared local-only SQL test launcher
+  docs/local-ownership-integration-testing.txt — future local requirements/runbook
+  docs/assignment-05-ownership-validation.txt — this current report
+  docs/assignment-04-participant-ownership.txt — historical/superseded notice
+
+Only the SQL migration is staged. Other tracked edits are unstaged; new test,
+script and documentation files remain untracked until approved Git recording.
+package-lock.json and dependencies are unchanged. No sensitive filenames are
+tracked; .env.local, .next and node_modules are ignored. Exact configured private
+values were checked against repository candidate files and generated browser
+assets: none found. Pattern scanning is not a guarantee of secret-free history;
+this assignment did not rewrite or conduct an exhaustive historical-secret audit.
+
+7. Deployment blockers and recommended next assignment
+
+DO NOT promote this checkout to production based on build/unit-test success:
+  - The ownership migration is unapplied and real DB behavior is not verified.
+  - A production-connected claim route will not work merely because its service
+    key is configured; the required new RPC is not deployed. Do not test it on
+    customer records or fall back to insecure UUID linkage/direct split writes.
+  - Payment/email/encryption/cron configuration and delivery are not ready locally.
+  - Existing frontend contract gap: claim-page UI reads top-level event/player
+    and ticket.status, whereas the preserved API response nests event/player in
+    ticket and omits status. A successful claim can therefore hide its details.
+    This predates Assignment 05 and was not redesigned during this validation.
+  - Claim login links do not preserve the claim return target; login redirects to
+    /account. The complete authenticated claiming journey remains unfinished.
+  - Legacy null-expiry claim tokens are still accepted to preserve compatibility;
+    decide the intended policy before release. Existing homepage configuration
+    diagnostics should also be reviewed before any public replacement release.
+
+Recommended Assignment 06: complete the authenticated ticket-claim user journey
+with existing architecture and mocked services: align the response/display
+contract, preserve a validated same-site claim return target through login/signup,
+show complete claim/ticket information and clear repeat/error outcomes, and add
+client journey regressions. This directly builds on the secured ownership
+boundary without cloud costs, payments, customer emails or live DB writes.
+Do not begin Assignment 06 without product-owner approval.
+
+Independent final local review: PASSED. No concrete in-scope security concerns
+or logic errors were found. The reviewer independently confirmed 84 passing
+tests, zero ESLint errors/three prior warnings, TypeScript, local check mode,
+staged/unstaged whitespace checks, exact schema snapshot correspondence and
+identical JavaScript for the JSX-only edits. It reviewed the runner's credential
+isolation and pre-fixture local marker without starting psql or any database.
+Build and configured-private-value scans were executed by the parent, not rerun
+by the reviewer. The pass is local code-review acceptance, not DB verification
+or deployment approval.
+
+Nonblocking review suggestions retained for future test maintenance: explicit
+no-argument launcher default, IPv6 loopback, and whitespace-only returned ticket
+ID cases. The current code handles these paths, but dedicated cases are not part
+of the reported 84-test result.
+
+Assignment 05's available local validation is complete. Stop for product-owner
+review; no next assignment, database setup, migration application or deployment
+is authorized by this result.

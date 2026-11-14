@@ -1,6 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { clearCheckoutAttempt, getCheckoutAttempt, type CheckoutAttempt } from "@/lib/checkout-attempt";
+import { isUuid } from "@/lib/checkout-selection";
 import TicketHolderList, {
   type TicketHolder,
 } from "@/components/TicketHolderList";
@@ -18,6 +20,7 @@ type Props = {
   items: CheckoutItem[];
   totalQuantity: number;
   subtotalCents: number;
+  developmentSimulationAllowed?: boolean;
 };
 
 export default function CheckoutForm({
@@ -25,6 +28,7 @@ export default function CheckoutForm({
   items,
   totalQuantity,
   subtotalCents,
+  developmentSimulationAllowed = false,
 }: Props) {
   const [customerEmail, setCustomerEmail] =
     useState("");
@@ -38,18 +42,41 @@ export default function CheckoutForm({
 
   const [submitting, setSubmitting] =
     useState(false);
+  const submissionInFlight = useRef(false);
+  const confirmedUnpaidExpired = useRef<CheckoutAttempt | null>(null);
+  const [canStartNewCheckout, setCanStartNewCheckout] = useState(false);
 
   const [error, setError] = useState<string | null>(
     null
   );
+
+  function startNewCheckout() {
+    if (!developmentSimulationAllowed || submissionInFlight.current || !confirmedUnpaidExpired.current) return;
+    try {
+      clearCheckoutAttempt(eventId, confirmedUnpaidExpired.current);
+      confirmedUnpaidExpired.current = null;
+      setCanStartNewCheckout(false);
+      setError(null);
+    } catch {
+      setError("Unable to clear this checkout safely. Check your order history and contact support before starting again.");
+    }
+  }
 
   async function submitOrder(
     event: React.FormEvent<HTMLFormElement>
   ) {
     event.preventDefault();
 
+    if (!developmentSimulationAllowed || submissionInFlight.current) {
+      return;
+    }
+
+    submissionInFlight.current = true;
+    confirmedUnpaidExpired.current = null;
+    setCanStartNewCheckout(false);
     setError(null);
     setSubmitting(true);
+    let completed = false;
 
     try {
       if (!customerEmail.trim()) {
@@ -68,13 +95,20 @@ export default function CheckoutForm({
       // Create pending order
       // --------------------------------------------------
 
+      const attempt = await getCheckoutAttempt(eventId);
       const response = await fetch(
         "/api/orders/draft",
         {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
+            "Idempotency-Key": attempt.key,
+            "X-Checkout-Context": attempt.contextId,
           },
+          credentials: "same-origin",
+          cache: "no-store",
+          referrerPolicy: "no-referrer",
+          redirect: "error",
           body: JSON.stringify({
             eventId,
             customerEmail,
@@ -92,6 +126,47 @@ export default function CheckoutForm({
           result.error ||
             "Unable to create your order."
         );
+      }
+
+      // Only the normalized server projection may authorize payment or return.
+      // Unknown/malformed states keep the scoped attempt for explicit recovery.
+      if (result.success !== true || !isUuid(result.orderId) ||
+          !Number.isSafeInteger(result.orderNumber) || result.orderNumber < 1 ||
+          !Number.isSafeInteger(result.subtotalCents) || result.subtotalCents < 0 ||
+          !Number.isSafeInteger(result.totalCents) || result.totalCents < 0 ||
+          !["pending", "paid", "cancelled", "refunded", "expired", "failed"].includes(result.status) ||
+          !["active", "expired", "committed", "released", "payment_review"].includes(result.reservationState) ||
+          typeof result.reservationExpiresAt !== "string" ||
+          !/^\d{4}-\d{2}-\d{2}T/.test(result.reservationExpiresAt) ||
+          !Number.isFinite(Date.parse(result.reservationExpiresAt)) ||
+          typeof result.replayed !== "boolean") {
+        throw new Error("Unable to verify this order's checkout state.");
+      }
+
+      function completeCheckout() {
+        clearCheckoutAttempt(eventId, attempt);
+        completed = true;
+        // Receipt authorization stays in HttpOnly cookies; only the order UUID
+        // belongs in the return URL. No ticket claim tokens are read here.
+        const successParams = new URLSearchParams({ order: result.orderId });
+        window.location.href = `/checkout/success?${successParams.toString()}`;
+      }
+
+      if (result.reservationState === "payment_review") {
+        throw new Error("This payment requires manual review. Do not pay again. Check your order history and contact support.");
+      }
+      if (result.status === "paid" && result.reservationState === "committed") {
+        completeCheckout();
+        return;
+      }
+      if (result.status === "pending" &&
+          (result.reservationState === "expired" || result.reservationState === "released")) {
+        confirmedUnpaidExpired.current = attempt;
+        setCanStartNewCheckout(true);
+        throw new Error("This unpaid reservation has expired or been released. No payment was attempted. Check your order history before starting a new checkout.");
+      }
+      if (result.status !== "pending" || result.reservationState !== "active") {
+        throw new Error("This order is not available for payment. Do not pay again; contact support if its status is unexpected.");
       }
 
       // --------------------------------------------------
@@ -118,7 +193,7 @@ export default function CheckoutForm({
       const paymentResult =
         await paymentResponse.json();
 
-      if (!paymentResponse.ok) {
+      if (!paymentResponse.ok || paymentResult.success !== true) {
         throw new Error(
           paymentResult.error ||
             "Unable to complete development payment."
@@ -136,41 +211,19 @@ export default function CheckoutForm({
       // - generated the claim token
       // --------------------------------------------------
 
-      const claimToken =
-        paymentResult.tickets?.[0]?.claimToken;
-
-      const claimExpiresAt =
-        paymentResult.tickets?.[0]?.claimExpiresAt;
-
-      const successParams =
-        new URLSearchParams({
-          order: paymentResult.orderId,
-        });
-
-      if (claimToken) {
-        successParams.set(
-          "claim",
-          claimToken
-        );
-      }
-
-      if (claimExpiresAt) {
-        successParams.set(
-          "claimExpiresAt",
-          claimExpiresAt
-        );
-      }
-
-      window.location.href =
-        `/checkout/success?${successParams.toString()}`;
+      completeCheckout();
     } catch (err) {
-      setError(
+      const message =
         err instanceof Error
           ? err.message
-          : "Something went wrong."
-      );
+          : "Something went wrong.";
+      setError(`${message} Your checkout attempt is kept. Check your order history before trying again. Retry explicitly with the same details to recover an uncertain result; do not start another checkout if payment may have completed.`);
     } finally {
-      setSubmitting(false);
+      // Keep queued callbacks blocked while a successful navigation is pending.
+      if (!completed) {
+        submissionInFlight.current = false;
+        setSubmitting(false);
+      }
     }
   }
 
@@ -179,6 +232,16 @@ export default function CheckoutForm({
       onSubmit={submitOrder}
       className="space-y-10"
     >
+      {developmentSimulationAllowed ? (
+        <p role="status" className="rounded-xl border border-zinc-500 p-4 text-amber-300">
+          Development simulation only. No real payment is taken.
+          Production payments are deferred.
+        </p>
+      ) : (
+        <p role="status" className="rounded-xl border border-zinc-500 p-4 text-zinc-300">
+          Checkout unavailable. Production payments are deferred.
+        </p>
+      )}
       <section className="rounded-2xl border border-white/10 bg-white/[0.03] p-6 sm:p-8">
         <h2 className="text-2xl font-bold">
           Purchaser
@@ -274,14 +337,26 @@ export default function CheckoutForm({
         </div>
       )}
 
+
+      {canStartNewCheckout && (
+        <div className="rounded-xl border border-amber-500/30 p-4 text-amber-200">
+          <p>Check your order history first. Starting a new checkout forgets this unpaid attempt and may create a separate order. Do not continue if payment might have completed.</p>
+          <button type="button" disabled={submitting} onClick={startNewCheckout} className="mt-3 underline">
+            I checked my order history — start a new checkout
+          </button>
+        </div>
+      )}
+
       <button
         type="submit"
-        disabled={submitting}
+        disabled={!developmentSimulationAllowed || submitting}
         className="w-full rounded-xl bg-white px-6 py-4 text-lg font-bold text-black transition hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-50"
       >
         {submitting
-          ? "Creating order..."
-          : "Continue to payment"}
+          ? "Simulating checkout (development only)..."
+          : developmentSimulationAllowed
+            ? "Simulate checkout (development only)"
+            : "Checkout unavailable"}
       </button>
     </form>
   );

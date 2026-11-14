@@ -1,0 +1,161 @@
+NOD — Assignment 06B: Explicit Ticket-Claim Lifecycle
+
+Status: COMPLETE for the authorized local/mock scope. Independent acceptance
+review PASSED. This is not deployment approval or real Auth/SQL runtime proof.
+This report supersedes Assignment 06's failed lifecycle snapshot, but does not
+supersede its database integration limitations or authorize any rollout.
+
+Implemented changes
+
+  app/claim-ticket/page.tsx
+    Mount effects call read-only session discovery and register SDK observation.
+    Claim ticket / Try again callbacks alone enter the mutation method.
+    Authentication checks have their own read-only callback. Confirmation is
+    bound to the current token and exact rendered state: a queued old callback
+    cannot transfer consent to another link, account, journey or retry state.
+    The existing opaque-handle login/signup return mechanism is unchanged.
+
+  lib/ticket-claim-flow.ts
+    run() and onSession() never submit. confirm() has exactly one submit call;
+    there is no automatic recovery loop, including for an explicit HTTP 401.
+    Only ready, uncertain or explicitly retryable conflict states are actionable.
+    Pending state is set synchronously, preventing repeated active clicks.
+    Account generations and disposal suppress late results. Same-user refreshes
+    update credentials without replaying work. Stale discovery snapshots are
+    invalidated when a user confirms. A rejected credential context cannot loop
+    back into claiming through repeated SDK notifications.
+
+  lib/ticket-claim-client.ts
+    Retains user-plus-claim pending coalescing across JWT rotation, remount and
+    clear; different accounts cannot join. Clear prevents pending successes from
+    resurrecting cleared receipt caches. Completed receipts remain exact-access-
+    context scoped, bounded and logically expiring. Credential-context metadata
+    is advisory UI information, not authorization for an automatic retry.
+    Timeout aborts/reporting do not prove database rollback.
+
+  components/TicketClaimResult.tsx
+    Distinct checking-sign-in, ready, claiming, success, invalid/used/error,
+    uncertain and authentication-required states. Claiming has a disabled button
+    and aria-busy. Uncertainty explicitly says the previous request may have
+    succeeded and asks users to check ticket history before selecting Try again.
+    Auth return text explicitly requires subsequent Claim ticket confirmation.
+    A discovery failure offers a sign-in check, never a mutation retry.
+
+Pre-confirmation information and privacy
+
+  No trustworthy read-only ticket preview contract is currently exposed to this
+  page. It does not submit a claim to discover details, fabricate preview data or
+  introduce a new unauthenticated endpoint. Ticket/event/participant details are
+  shown after a verified success. Readiness means syntactically valid link plus
+  current sign-in, not proof that a ticket is unclaimed or a link is valid.
+
+  No new claim state is stored in navigation or persistent browser storage. A
+  fresh journey/reload returns to readiness and requires a new confirmation;
+  the generic ready copy also advises checking history after any earlier attempt.
+  An already sent request can still finish after navigation/abort; it is not
+  automatically replayed. Existing opaque tab-local Auth mappings, sanitized
+  public contract, body-only token submission and no-referrer metadata remain.
+  No claim tokens or credential values are included in this report.
+
+Automated coverage
+
+  tests/claim-explicit-lifecycle.test.mjs
+    Opening a link; 503/disconnect/timeout followed by explicit retry; settled
+    failures followed by effect remount or fresh module reload; repeated clicks;
+    stale button callbacks across URL/account/journey/uncertain-state changes;
+    delayed duplicate clicks after success or terminal failure; read-only Auth
+    checks and transitions. Request counts are asserted, not just response types.
+
+  tests/claim-page-session-race.test.mjs
+    Replaces obsolete automatic-submit/401-recovery expectations with explicit
+    action semantics while preserving refresh, account, signout, disposal and
+    startup-snapshot race coverage. Includes unresolved requests across refresh
+    plus remount/signout, successful late responses, 401, 503, misleading Auth
+    error bodies, disconnect and timeout. No outcome automatically retries.
+
+  tests/helpers/claim-page-harness.mjs
+    Runs the actual page, effect, callbacks, journey and client. Persistent hook
+    slots allow stale-render callback probes. Auth, timers and HTTP are synthetic;
+    cleanup/setup simulates effect remount and a new VM simulates reload. This
+    does NOT execute a real browser or reproduce the full React/SDK scheduler.
+
+  tests/claim-journey-pipeline.test.mjs
+    Actual local modules connect opaque return resolution, both login and signup,
+    readiness, explicit confirmation, sanitized API and single mocked RPC.
+    Returning from Auth performs zero claim RPCs until explicit confirmation.
+
+  tests/ticket-claim-flow.test.mjs, tests/ticket-claim-client.test.mjs,
+  tests/ticket-claim-view.test.mjs
+    Lifecycle guards, cache/dedup/privacy, component states and actual JSX button
+    handler wiring. Existing route, migration, ownership-model and privacy tests
+    remain in the full suite. Contract error fixtures distinguish terminal errors
+    from malformed/ambiguous responses.
+
+Validation results
+
+  npm test                     PASS — 206 tests, 0 failed, 0 skipped/cancelled.
+  npm run typecheck            PASS.
+  npm run lint                 PASS — 0 errors, 2 existing navigation warnings.
+  npm run build                PASS — optimized production build completed.
+  git diff --check             PASS.
+  git diff --cached --check    PASS.
+
+  Existing warnings, unchanged:
+    app/account/page.tsx:76
+    components/CheckoutForm.tsx:164
+    Both concern window.location.href internal navigation. Not changed here.
+
+  Built claim-ticket/login/signup HTML was checked for no-referrer and robots
+  noindex/nofollow metadata; all passed. Migration working bytes equal index and
+  the preceding assignment hash:
+    9926f11c8fe3657e2cce822d8c5c2dc7ba7f92755473b87f5decbecbda149d51
+  HEAD remains 78166fea69721b400a4b55a5fb0f4a00d3580911.
+
+Independent review
+
+  PASS — independent review deleg_43468050 found no security or logic defects
+  and no blocking local/mock acceptance gaps. It inspected the actual source,
+  component wiring, SDK/remount tests, adjacent Auth-return/API contract and
+  unchanged staged SQL. It independently reproduced all 206 passing tests,
+  TypeScript, lint (the same 2 prior warnings) and both whitespace checks.
+
+  The reviewer also executed 12 additional in-memory page-harness cases: SDK
+  event variants, account/token round trips, same-token remount, malformed
+  responses and misleading Auth bodies. All passed. The parent verified the
+  additional probe result in the completed review's tool transcript.
+
+  No application or test code changed after that review. Its recommendation
+  is separately authorized real-browser/SDK and isolated database validation;
+  those remain deferred, not established by this local acceptance.
+  Recorded verdict: docs/assignment-06b-independent-review.json.
+
+Remaining limitations
+
+  The unchanged SQL clears consumed token hashes. An arbitrary consumed link
+  cannot reliably distinguish claimed-by-me, claimed-by-another-user and invalid
+  or used. The UI retains the accurate combined invalid-or-used message and does
+  not invent ownership. A current exact-context successful receipt is only local
+  display evidence; it is not an authoritative general claim-status lookup.
+
+  Real PostgreSQL grants/RLS/triggers/transactions/concurrency, actual hosted Auth
+  and complete browser persistence/navigation integration remain unverified.
+  Mocked lifecycle tests and a production build do not establish those properties.
+  Deduplication is bounded within one client instance, not a cross-tab/server
+  exactly-once guarantee. After an uncertain result, an explicit retry can reach
+  the server again; authoritative reconciliation is a future backend concern.
+
+Execution boundaries
+
+  No SQL claim-token contract or migration edits/application. No hosted Supabase changes,
+  real tickets/orders/accounts, email/payment, infrastructure installation/start,
+  deployment, commits or pushes. Earlier assignment work is retained locally.
+  Participant-ownership migration remains unapplied.
+
+Recommended next assignment — proposal only, not started
+
+  Design and review an authenticated, privacy-preserving claim-status/idempotent
+  receipt contract, including consumed-link semantics, retention and synthetic
+  test cases. Keep server authorization token-based, do not expose another
+  participant, and do not apply SQL or create infrastructure without separate
+  approval. Separately approved real integration testing is still required before
+  any migration rollout or deployment.

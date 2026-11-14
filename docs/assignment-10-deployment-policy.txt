@@ -1,0 +1,45 @@
+ASSIGNMENT 10 — VISITOR DEPLOYMENT SAFETY POLICY
+
+The replacement Next.js application deploys from HairlessApe-sudo/nod main to
+its existing Vercel project. The operational WordPress website is separate.
+Deploying this repository does not authorize DNS or WordPress changes.
+
+This is visitor validation, NOT payment or full ticketing launch approval.
+The A04 ownership and A09 atomic-inventory migrations are versioned proposals;
+committing/pushing them is not permission to execute them. The package scripts
+contain no automatic migration command, and no migration workflow is added.
+
+Until separate activation approval, NODE_ENV=production fails closed BEFORE
+provider or database operations for:
+  POST /api/payments/create
+  POST /api/payments/webhook
+  GET and POST /api/cron/ticket-emails
+These endpoints return generic 503/no-store responses regardless of configured
+provider keys or scheduler secrets. Existing provider implementations below the
+guards remain deferred. This also prevents email processing by an existing
+Vercel scheduler during validation. Do not manually invoke the worker to test it.
+Local non-production behavior retains its existing authorization restrictions.
+
+Development payment simulation independently remains forbidden in production by
+A08's strict server policy. A receipt is not payment-activation authorization.
+The checkout form is disabled on production deployments. The draft API still
+requires the A09 transaction RPC and has no non-atomic fallback. Do not send a
+valid hosted draft request or create synthetic public events/orders/accounts
+merely to demonstrate a missing migration.
+
+Safe online testing includes public page reads, published event/category SELECTs,
+passive Auth settings inspection, anonymous account navigation, generic invalid/
+unowned confirmation views and denied development-payment requests. No account
+registration, real login credentials, claim mutation, provider call, hosted order,
+transactional email, database mutation, schema change or destructive probe is
+part of the smoke test.
+
+Future payment activation must separately review the provider/callback races,
+refund/review operations, webhook retry policy, outbox and migration acceptance
+identified in A09. Removing production guards is an explicit later assignment,
+not an environment toggle to enable during this deployment.
+
+Local deployment checks: npm test, npm run typecheck, npm run lint, npm run build.
+Production-side access/logs, published-event availability and browser transport
+must be reported with their actual evidence and remaining limitations, not
+inferred from local tests. Keep private deployment evidence/logs outside Git.

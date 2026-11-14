@@ -1,0 +1,61 @@
+NOD visitor assets — Carlo handoff
+Assignment 07 / temporary styling, not a permanent visual identity
+
+Replacement map
+
+Logo
+  Current: labelled text placeholder in components/SiteHeader.tsx.
+  Supply approved artwork under public/branding/.
+  Configure VISITOR_ASSETS.logo in lib/visitor-content.ts:
+    { src: "/branding/approved-logo.svg", width: 120, height: 32,
+      alt: "Nerds of Darts" }
+  Width/height are intended display geometry; preserve the actual aspect ratio.
+  Suggested wide SVG viewBox: 240 x 64; transparent raster: 480 x 128.
+  Supply light-on-dark and any alternate approved variations separately.
+
+Homepage banner
+  Current: public/illustrations/hero-placeholder.svg.
+  Source: VISITOR_ASSETS.hero in lib/visitor-content.ts.
+  Layout: responsive 8:5 image area; desktop alongside introductory copy,
+  mobile below it. Suggested export: 1600 x 1000 WebP/AVIF or optimized SVG.
+  Keep essential lettering and subjects away from crop edges.
+
+Event imagery
+  Current fallback: public/events/event-placeholder.svg.
+  Source: VISITOR_ASSETS.eventPlaceholder in lib/visitor-content.ts.
+  Event-specific image: existing events.featured_image_url, read through the
+  public event loader. No hosted records were changed in this assignment.
+  Cards use 3:2; detail images use 16:9. Suggested raster: 1600 x 900,
+  keeping important subjects in the central safe area for both crops.
+  Use an approved content-management process for event-record updates later.
+
+Supporting illustrations
+  Store approved files in public/illustrations/. Do not add decoration that
+  competes with the event information or replace factual copy with image text.
+
+Palette and typography
+  Carlo supplies the approved palette and typography recommendations.
+  app/globals.css contains temporary neutral tokens and global controls;
+  app/layout.tsx contains the existing Geist font setup. Component neutral
+  Tailwind colors can be adapted without restructuring page layouts.
+  Check text, focus and control-boundary contrast after applying final colors.
+  Do not commit Adobe/font files without suitable web redistribution rights.
+  The existing favicon and starter assets were not removed; provide a final
+  favicon separately when the logo is approved.
+
+File and privacy rules
+
+Supported image extensions: SVG, PNG, JPG/JPEG, WebP and AVIF.
+Use simple kebab-case names and explicit image extensions.
+Local sources must be under /branding/, /events/ or /illustrations/.
+Remote sources must be HTTPS without credentials, query strings or fragments.
+Signed/private/token-bearing URLs intentionally fall back to placeholders;
+do not weaken that rule merely to display a private asset.
+Remove export/private metadata. SVGs must have no scripts, event handlers or
+embedded remote resources. Optimize exports and avoid large source PSD/AI files
+in public/. Keep editable source artwork in the owner's asset workflow.
+Give meaningful alt text; use empty alt only for purely decorative images.
+
+The two current SVG placeholders are lightweight local files, clearly labelled
+as placeholders. Replacement paths and dimensions are configuration/content
+changes, not a reason to rebuild the page layout or introduce new dependencies.

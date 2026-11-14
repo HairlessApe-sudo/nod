@@ -1,0 +1,52 @@
+{
+  "status": "passed_with_preservation_addendum",
+  "initial_review": {
+    "delegation_id": "deleg_4f3efdfd",
+    "passed": false,
+    "security_concerns": [],
+    "logic_errors": [],
+    "acceptance_gaps": ["Reviewer compared the manifest index_sha256 with raw .git/index bytes and withheld approval on the differing hashes. Staged migration content and all protected source hashes matched."],
+    "checks": [
+      "396 tests passed, zero failed or skipped",
+      "TypeScript passed; ESLint zero errors and two existing warnings",
+      "Working and staged diff checks passed",
+      "All 107 protected files outside nine named authorized exceptions matched",
+      "15 additional in-memory adversarial assertions passed",
+      "No application security or logic blocker found"
+    ],
+    "limitations": [
+      "No hosted RLS/Auth, provider, SQL concurrency, email delivery or browser cookie integration exercised",
+      "Draft creation/inventory remain nonatomic and not durably idempotent",
+      "Guest capability possession is not account identity and is replayable for its original order until expiry",
+      "Legacy or lost/expired receipt recovery remains limited to existing email/account ticket paths",
+      "Mollie provider implementation below the new authorization guard is unchanged and remains deferred"
+    ],
+    "transcript": "<LOCAL_AGENT_CACHE>/delegation/live/deleg_4f3efdfd/task-0.log"
+  },
+  "parent_preservation_measurement": {
+    "manifest_field": "index_sha256",
+    "artifact_actually_captured": "git diff --cached --binary output, not raw .git/index",
+    "baseline_staged_patch_sha256": "fc2cdaabcc1520bb79fd1ba58db65b7a37d8ab704591cf27b600617c264eeda1",
+    "current_staged_patch_sha256": "fc2cdaabcc1520bb79fd1ba58db65b7a37d8ab704591cf27b600617c264eeda1",
+    "current_raw_index_sha256": "e2fd02c1ff2a4d7b9ec7ac659640367ecfd7eba418184baa4d28eeb890bbc78e",
+    "raw_index_baseline_captured": false,
+    "staged_patch_identical": true
+  },
+  "preservation_recheck": {
+    "delegation_id": "deleg_35a44e08",
+    "passed": true,
+    "security_concerns": [],
+    "logic_errors": [],
+    "acceptance_gaps": [],
+    "checks": [
+      "Correct cached binary-diff hash independently reproduced and matches baseline fc2cdaabcc1520bb79fd1ba58db65b7a37d8ab704591cf27b600617c264eeda1",
+      "All 116 baseline files checked; all 107 protected files match, with no missing files and exactly nine authorized changed exceptions",
+      "Only staged path is the existing A04 ownership migration",
+      "Migration working-tree and staged-blob bytes match baseline SHA-256 9926f11c8fe3657e2cce822d8c5c2dc7ba7f92755473b87f5decbecbda149d51",
+      "Working and staged diff checks both passed using --no-optional-locks",
+      "No historical raw-index fingerprint exists; no claim about unchanged stat-cache metadata is made"
+    ],
+    "summary": "Original hold resolved: different artifacts were compared, not evidence of staged or protected-source changes. This preservation-only addendum supplements the original full security review.",
+    "transcript": "<LOCAL_AGENT_CACHE>/delegation/live/deleg_35a44e08/task-0.log"
+  }
+}

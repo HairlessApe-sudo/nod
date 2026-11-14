@@ -1,49 +1,15 @@
 import { notFound, redirect } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import CheckoutForm from "@/components/CheckoutForm";
+import { developmentPaymentsEnabled } from "@/lib/checkout-security";
+import { isUuid, parseCheckoutQuery } from "@/lib/checkout-selection";
 
 type PageProps = {
   searchParams: Promise<{
-    event?: string;
-    items?: string;
+    event?: string | string[];
+    items?: string | string[];
   }>;
 };
-
-type SelectedItem = {
-  ticketTypeId: string;
-  quantity: number;
-};
-
-function parseItems(value?: string): SelectedItem[] {
-  if (!value) {
-    return [];
-  }
-
-  return value
-    .split(",")
-    .map((part) => {
-      const [ticketTypeId, quantityText] =
-        part.split(":");
-
-      const quantity = Number(quantityText);
-
-      if (
-        !ticketTypeId ||
-        !Number.isInteger(quantity) ||
-        quantity < 1
-      ) {
-        return null;
-      }
-
-      return {
-        ticketTypeId,
-        quantity,
-      };
-    })
-    .filter(
-      (item): item is SelectedItem => item !== null
-    );
-}
 
 export default async function CheckoutPage({
   searchParams,
@@ -51,9 +17,9 @@ export default async function CheckoutPage({
   const params = await searchParams;
 
   const eventId = params.event;
-  const selectedItems = parseItems(params.items);
+  const selectedItems = parseCheckoutQuery(params.items);
 
-  if (!eventId || selectedItems.length === 0) {
+  if (!isUuid(eventId) || !selectedItems) {
     redirect("/");
   }
 
@@ -109,7 +75,7 @@ export default async function CheckoutPage({
 
   const items = selectedItems.map((item) => {
     const ticketType = ticketTypes.find(
-      (ticket) => ticket.id === item.ticketTypeId
+      (ticket) => ticket.id.toLowerCase() === item.ticketTypeId.toLowerCase()
     );
 
     if (!ticketType) {
@@ -117,7 +83,7 @@ export default async function CheckoutPage({
     }
 
     return {
-      ticketTypeId: ticketType.id,
+      ticketTypeId: item.ticketTypeId,
       name: ticketType.name,
       priceCents: ticketType.price_cents,
       quantity: item.quantity,
@@ -159,6 +125,7 @@ export default async function CheckoutPage({
             items={items}
             totalQuantity={totalQuantity}
             subtotalCents={subtotalCents}
+            developmentSimulationAllowed={developmentPaymentsEnabled()}
           />
         </div>
       </div>

@@ -1,0 +1,283 @@
+A09 ATOMIC CHECKOUT — DEFERRED POSTGRESQL 17 INTEGRATION PLAN
+Status: UNRUN. No database integration result is claimed by this document.
+
+BOUNDARY AND APPROVAL GATE
+--------------------------
+The companion tests are MOCKED/NORMATIVE MODEL tests, not PostgreSQL tests.
+They run an in-memory serial queue and synthetic clock. They do not invoke app
+routes, production RPCs, migrations, SQL, a provider, or actual email/cookies.
+Passing the model does NOT prove the SQL correct, atomic, safe, or deployed.
+Static/shared production RPC tests are a separate parent-owned workstream.
+
+Every procedure below is FUTURE/UNRUN. Execution requires separate explicit
+approval identifying an already-provided, isolated HOSTED PostgreSQL 17 test
+target, its owner, allowed roles, synthetic fixture namespace, allowed schema
+changes/fault injection, connection limits, timeouts, and cleanup authorization.
+Do not create a local database, Docker instance, server, or new hosted project.
+No target, credentials, environment variables, packages, or integration runner
+are created/configured by A09. Do not install anything to execute this plan.
+Never run destructive, fault-injection, security/exploit, migration, or capacity
+experiments against production, shared live data, real orders, or real people.
+If isolation/approval cannot be verified, STOP; all cases remain UNRUN.
+Do not contact payment/email providers; use synthetic accepted-payment inputs
+and disabled external delivery. Outbox assertions concern DB rows, not delivery.
+
+REQUIRED FUTURE HARNESS AND EVIDENCE
+------------------------------------
+Use an approved existing SQL-capable test harness with independent connections:
+  A: transaction holding a known lock or writing the first committed fixture.
+  B: second buyer/payment/cancellation transaction, different backend PID.
+  C: third transaction or duplicate callback, different backend PID.
+  O: observer/fixture owner, read-only during race observation.
+Use actual separate server sessions, not one pooled connection or Promise-only
+serialization. Record backend PIDs, server_version_num (170000 <= n < 180000),
+current_database, approved host identity (redacted), current_user/session_user,
+transaction isolation, schema/migration identity, and start/end timestamps.
+Do not log secrets, raw context/key/request hashes, receipt tokens, or PII.
+
+Run supported RPC traffic at READ COMMITTED first, with explicit BEGIN/COMMIT
+and independent post-commit reads. Characterize REPEATABLE READ/SERIALIZABLE
+separately: record serialization failures/retry policy; do not claim isolation
+support merely because READ COMMITTED passes. Bound statement_timeout and
+lock_timeout per approved fixture session. Use observable barriers, not blind
+sleep-only races. O records pg_blocking_pids(B/C), pg_stat_activity.wait_event,
+and relevant pg_locks rows. A releases a lock only after a wait is observed.
+Capture outcomes after both commit and rollback of A. Prove no stalled sessions
+or unbounded retries remain. Repeat both winner orders with isolated fixtures.
+
+Inventory oracle, evaluated at a captured server timestamp t:
+  Sum order_items.quantity grouped by event and ticket type, selecting orders
+  whose inventory_state is committed OR (reserved AND expires_at > t).
+  Committed orders count even if status is refunded; tickets are NOT the source
+  of truth. Expired pending, released/cancelled, and payment_review do not count.
+  Compare each category to quantity_available interpreted as TOTAL capacity;
+  NULL is unbounded. Compare all categories together to shared event.capacity.
+  Do not subtract sales from quantity_available again.
+Store sanitized row-count/state snapshots for orders, order_items, holders,
+private key rows (owner-only), reservations/inventory state, payments, tickets,
+and email/outbox rows. Sequence values may advance on PostgreSQL rollback;
+compare durable business rows, not gapless IDs. The model's counter rollback
+is a convenience and is NOT a PostgreSQL sequence guarantee.
+
+UNRUN CASE 01 — MIGRATION/BACKFILL PRECONDITIONS AND ATOMIC FAILURE
+-----------------------------------------------------------------
+On the isolated target only, owner validates the migration's explicit semantic
+acknowledgement for quantity_available_is_total before applying the proposal.
+Build synthetic legacy fixtures for: confirmed/refunded sales, active/expired
+pending orders, cancelled orders, mixed-category items, NULL capacities,
+duplicate order/category lines, mismatched item-holder references, and capacity
+already below committed quantities. Record the intended disposition of every
+legacy inventory state before migration; never guess remaining-vs-total values.
+Verify required enums, tables, function signatures, constraints, owner identity,
+and both existing legacy fulfillment RPC definitions. Reject absent or
+incompatible prerequisites, naming collisions, or unreconciled legacy data.
+Exercise each guarded failure on its own approved fixture/snapshot and compare
+catalog plus data before/after: no half-created private table, renamed wrapper,
+new column/constraint, or partial backfill survives a failed migration.
+On a reconciled fixture, apply the full migration transaction once and assert
+legacy confirmed/refunded rows become committed, cancelled released, and pending
+rows preserve correct expiry. Check shared event/category capacity and all
+uniqueness/FK invariants. Reapplication behavior must be explicit, not assumed.
+Record exact migration digest and gates used; success here is not production
+backfill approval.
+
+UNRUN CASE 02 — ROLES, GRANTS, PRIVATE HASHES, DEFINER BOUNDARIES
+---------------------------------------------------------------
+Connect separately as approved representations of anon, authenticated, service_role,
+and migration owner; SET ROLE alone is insufficient evidence of login identity.
+Check has_schema_privilege, has_table_privilege, has_function_privilege and actual
+allowed/denied calls. Browser roles cannot invoke privileged draft/fulfillment/
+cancellation helpers, inspect private keys, or mutate inventory directly.
+Service role can execute only intended public RPCs, not SELECT/INSERT/UPDATE/
+DELETE private tombstones or call private legacy/gate/capacity helpers. PUBLIC
+has no accidental execute/access. Verify RLS, trusted owner, empty/safe definer
+search_path, and no dynamic lookup through caller-controlled schemas. Perform
+safe denial probes only on synthetic objects with explicit approval, not live
+exploit testing. Hashes remain solely in the private DB table: no public columns,
+RPC JSON, outbox payloads, logs, receipt, or client-readable views expose them.
+Catalog assertions alone do not replace actual role calls.
+
+UNRUN CASE 03 — TWO FINAL-TICKET BUYERS, REAL EVENT/MVCC LOCKS
+------------------------------------------------------------
+Seed one event/category with total capacity 1. A locks the event row FOR UPDATE.
+B and C invoke create_checkout_draft with different private scoped keys. Observe
+both block on the intended lock chain (advisory key then event/category locks).
+Commit A, then let contenders complete and COMMIT. Exactly one original order,
+item/holder set, reservation, and private key row survives; loser gets capacity
+outcome and no partial writes. O re-reads using a new transaction, not an old
+MVCC snapshot. Reverse winner ordering and repeat with A rolling back. Confirm
+a waiting second transaction sees the newly committed first allocation, not a
+pre-lock stale aggregate. A multi-item draft must not deadlock with reversed
+category request order; inspect sorted category locking and event-first order.
+
+UNRUN CASE 04 — SCOPED IDEMPOTENCY/ADVISORY KEY RACES
+----------------------------------------------------
+For B/C same scope+key+normalized body, hold A's exact documented transaction
+advisory lock for that scoped key. Observe B/C waiting before any draft insert;
+release A and commit contenders. Both return the SAME original ID, exactly one
+set of business rows/key row, with one replay and no reservation extension.
+Repeat with changed quantity, holder identity, category, and event in one
+contender: exactly one immutable request wins, other gets payload conflict and
+cannot overwrite it. Same scope/key across different events must serialize on
+the key as well, even though event row locks differ. Exercise independent
+scope/same key, same scope/different key, and different scope/different key:
+none may recover another context's order; distinct allowed requests allocate
+separately subject to capacity. Reordered normalized item input/whitespace
+normalization must follow the actual agreed RPC normalization contract, not
+assume the JavaScript model implements every validator.
+Rollback A after writing the initial draft: the waiting request must become an
+original successful create, never recover a rolled-back order. Race the unique
+(scope_hash,key_hash) constraint too; record no leaked unique-violation path
+that bypasses the documented recoverable outcome.
+
+UNRUN CASE 05 — ATOMIC DRAFT FAILURE INJECTION
+----------------------------------------------
+Use approved fixture-only transaction-local failing triggers/constraints or the
+existing test instrumentation; do not patch production routines. Inject a raised
+error after order insert, after first and later item insert, after first and
+later holder insert, after reservation state update, and after private key
+insert. Trigger failures must occur AFTER the targeted write, not pre-validation.
+Rollback failed transaction; O checks exact pre-state across all business tables,
+no orphaned item/holder/key or counted reservation. Keep an unrelated committed
+fixture to detect overbroad cleanup. A retry with the same scope/key succeeds
+as an ORIGINAL draft, not replay/conflict. Remove fault hooks before next case.
+
+UNRUN CASE 06 — TOTAL/SHARED/NULL CAPACITY AND INPUT VALIDATION
+-------------------------------------------------------------
+Set category totals 2/2 and shared event capacity 2; two seats in category A
+prevent even one in B despite B having room. Repeat with multiple categories in
+one draft. NULL category cap remains bounded by non-NULL event cap; NULL event
+and category permit multiple separate valid 20-ticket drafts. Quantity total
+20 is accepted if otherwise valid; 21 across categories is rejected atomically.
+Exercise zero, negative, fractional/string/overflow quantities, duplicate category,
+unknown event/category, missing/mismatched holders, malformed objects, and actual
+RPC size/text limits. Public quantities and capacities remain totals; no decrement
+on reserve/fulfill and no double count from joining holders/tickets.
+
+UNRUN CASE 07 — EXPIRY BOUNDARY AND FRESH CLOCK AFTER WAIT
+--------------------------------------------------------
+Verify default initial reservation is 15 minutes, with bounds measured from the
+server clock around post-lock insertion, not from request start. Under owner
+fixture control, call the actual capacity predicate with fixed t and expires_at
+at t-1 microsecond, t, and t+1 microsecond: only the last reserved row counts.
+This fixed-t predicate check complements, not substitutes for, public-RPC races.
+For real time, seed a synthetic hold expiring shortly, A locks its event, B starts
+a new draft BEFORE expiry, O observes B waiting, then let expiry pass on the
+server before releasing A. B must succeed and receive a full new 15-minute hold
+from a fresh post-wait clock. Repeat with a waiting payment and a competing
+allocation already ahead of it in the wait schedule: no expired hold can commit
+over the new allocation using transaction-start now(). No cleanup worker runs.
+Record transaction_timestamp and clock_timestamp across wait to catch misuse.
+
+UNRUN CASE 08 — RETRY WINDOW, LOST HTTP RESPONSE, PRIVATE CONTEXT
+---------------------------------------------------------------
+Commit a draft, deliberately discard only its HTTP response, and retry via a new
+synthetic request with the same private context/key/body. Return original ID and
+current state/expiry without writes, extension, or re-reservation; use that ID to
+issue a NEW HTTP-only receipt via the actual application authorization boundary
+in a separately approved app harness. Verify receipt crypto/cookie security and
+HTTPS separately; the MODEL covers scope comparison only, not those properties.
+Test replay while reserved, expired with a replacement buyer, confirmed,
+cancelled, payment_review, and refunded. With owner-only synthetic timestamps,
+exercise just before retry_until, equality, and after (24 hours from create).
+Expired retry must not allocate again; retain durable private tombstone beyond
+window and cleanup. Different payload still conflicts; different context never
+recovers old ID. No automatic key recycling or raw-request persistence.
+
+UNRUN CASE 09 — ACTIVE PAYMENT AND BOTH LEGACY WRAPPER SIGNATURES
+----------------------------------------------------------------
+Inventory full solely because of the order's active hold: invoke each existing
+public fulfillment shape (fulfill_paid_order and fulfill_paid_order_with_email)
+using exact production argument/return signatures recorded before migration.
+Verify event/category/order lock ordering, own-hold exclusion, paid record,
+confirmed+committed inventory, ticket/holder linkage, and expected legacy
+returned rows/newly_created semantics. The wrapper's gate and renamed private
+legacy body must share ONE caller transaction, with no independent commit.
+Actual returned schema and argument defaults must remain compatible, with no
+recursion or direct public access to the renamed private functions.
+
+UNRUN CASE 10 — EXPIRED PAYMENT REACQUISITION BOTH RACE ORDERS
+-------------------------------------------------------------
+Expired hold, free capacity: payment reacquires under locks, commits exactly once
+and issues intended tickets/outbox. Expired hold, replacement buyer occupies
+same category or another category using shared event cap: payment is durably
+paid/payment_review, counts zero held/sold, returns documented recoverable
+outcome (including zero legacy ticket rows where applicable), and creates NO
+ticket or mail/outbox row. COMMIT and verify from a brand-new connection.
+Race late callback vs fresh draft with actual B/C connections in BOTH winner
+orders. At most one can consume final capacity. Duplicate review callbacks must
+remain review, even after replacement cancels and capacity becomes free; no
+automatic re-fulfillment or untracked retries. Never throw away a successfully
+accepted payment solely to communicate review; assert paid record persists.
+
+UNRUN CASE 11 — PAYMENT ID COLLISIONS AND DUPLICATE SUCCESS
+----------------------------------------------------------
+Concurrent same success through both legacy wrappers must produce one inventory
+commit, one per-holder ticket set, and one intended confirmation outbox message.
+Re-delivery after reconnect stays a duplicate and does not call a provider or
+send mail. Race same provider payment ID against two orders, including different
+events: advisory payment-key/uniqueness serialization prevents reassignment.
+Conflicting order/provider association fails without side effects, including
+when destination order is already committed or in review. Capture real payment
+row uniqueness and provider linkage, not only the returned newly_created flag.
+
+UNRUN CASE 12 — LEGACY/TICKET/OUTBOX FAILURE ATOMICITY
+-----------------------------------------------------
+For EACH public fulfillment wrapper, fixture-only faults after payment write,
+after inventory commit, inside legacy fulfillment after first/later ticket or
+claim creation, and after outbox insertion must roll back the entire statement/
+transaction. O sees pre-state in payments/order inventory/tickets/claims/outbox;
+existing unrelated records remain untouched. Remove hook, retry same callback,
+and get one clean fulfillment. Inject review-state write failure separately:
+error leaves no half-paid/half-review state; successful retry COMMIT persists
+paid review with no ticket/outbox. The application's recovery must not mask a
+rolled-back failure as accepted review. Outbox workers remain disabled.
+
+UNRUN CASE 13 — CANCELLATION/FAILURE/REFUND RACES
+------------------------------------------------
+Pending cancel releases immediately under the same event/category/order locks;
+repeat cancel is allocation-idempotent (the SQL currently refreshes the marker's
+recordedAt; the model preserves its complete snapshot). Race cancel vs payment:
+if cancel wins, even an early
+or far-late paid callback ALWAYS reviews despite free capacity; if payment wins,
+a pending-only cancel cannot release committed stock. Cancelled paid review
+stays non-inventory and ticket/mail-free across duplicate callbacks.
+Failed payment may retain its reservation until strict expiry; failure alone
+need not free a seat. Retry success during active hold commits normally. After
+expiry use late-payment rules. A delayed failure cannot regress confirmed,
+refunded, or paid-review state. Refund after commitment never restores inventory,
+even after old expiry or duplicate success/cancel/failure/refund callbacks.
+Check refunded order/items still count and no replacement ticket can oversell.
+Record callback outcome separately from inventory: the model returns fulfilled
+for a refunded duplicate, but SQL rejects an already-refunded payment row rather
+than marking it paid again. Neither outcome may release committed inventory.
+
+UNRUN CASE 14 — EXPIRY/CLEANUP/RETENTION AND SAFE TEARDOWN
+--------------------------------------------------------
+Without a worker, expired pending holds already cease to count. If an existing
+cleanup job exists, run only its approved fixture-targeted path; verify it never
+releases committed/refunded stock, deletes retry tombstones, extends expired
+holds, or changes paid review into available fulfillment. Race cleanup vs payment
+and cancellation with observed lock waits; outcomes follow locked current state.
+Retain tombstones across the 24-hour logical window and cleanup pass. Teardown
+only after evidence capture and explicit fixture cleanup approval; use the exact
+run namespace/IDs in dependency order, never blanket production deletes. No
+DDL/fault trigger, session lock, open transaction, or enabled outbox worker may
+remain. Synthetic permanent tombstones may be removed ONLY as isolated fixture
+teardown, not as a proposed production retention policy. Rollbacks cannot undo
+sequence increments and other external/nontransactional effects; isolation is
+mandatory. If cleanup cannot safely finish, report IDs and stop instead of
+expanding deletion scope.
+
+ACCEPTANCE REPORT (ALL DATABASE CASES CURRENTLY UNRUN)
+-----------------------------------------------------
+For each case retain: approved target/version/role evidence, fixture IDs,
+connection PIDs, barrier/lock observations, SQLSTATE/outcome, independent durable
+before/after reads, inventory arithmetic, ticket/outbox counts, and cleanup state.
+Mark PASS only after real execution, not model/static agreement. A timeout,
+unsupported role, missing backfill precondition, missing legacy wrapper, denied
+fault hook, unavailable target, or ambiguous outcome is BLOCKED/FAIL, never PASS.
+Do not infer database atomicity, RLS/grants, MVCC freshness, advisory-key safety,
+cryptographic authorization, or exact production compatibility from A09 tests.
+Current result: every integration case above is UNRUN; no hosted target has been
+used or created and no local PostgreSQL/psql/Docker/server execution was done.

@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { checkoutCookieName, verifyCheckoutAccess } from "@/lib/checkout-access";
+import { isUuid } from "@/lib/checkout-selection";
+import { CHECKOUT_RESPONSE_HEADERS, developmentPaymentRequestAllowed, readCheckoutBody } from "@/lib/checkout-security";
 import {
   encryptClaimEmailPayload,
   generateTicketClaimData,
@@ -13,30 +16,30 @@ type FulfilledTicket = {
   newly_created: boolean;
 };
 
+export const runtime = "nodejs";
+const json = (body: unknown, status = 200) => NextResponse.json(body, { status, headers: CHECKOUT_RESPONSE_HEADERS });
+
 export async function POST(request: NextRequest) {
   try {
-    if (process.env.PAYMENT_PROVIDER !== "development") {
-      return NextResponse.json(
-        { error: "Development payments are disabled." },
-        { status: 403 }
-      );
+    if (!developmentPaymentRequestAllowed(request)) {
+      return json({ error: "Development payments are disabled." }, 403);
     }
 
-    const body = await request.json();
-    const orderId = String(body.orderId ?? "").trim();
+    let body: Record<string, unknown>;
+    try { body = await readCheckoutBody(request); }
+    catch { return json({ error: "Invalid checkout input." }, 400); }
+    const orderId = body.orderId;
 
-    if (!orderId) {
-      return NextResponse.json(
-        { error: "Missing order ID." },
-        { status: 400 }
-      );
+    if (!isUuid(orderId)) return json({ error: "Invalid checkout input." }, 400);
+    if (!verifyCheckoutAccess(orderId, request.cookies.get(checkoutCookieName(orderId))?.value)) {
+      return json({ error: "Order unavailable." }, 404);
     }
 
     const { data: order, error: orderError } =
       await supabaseAdmin
         .from("orders")
         .select(
-          "id, order_number, status, total_cents, customer_email"
+          "id, order_number, status, total_cents, customer_email, expires_at"
         )
         .eq("id", orderId)
         .maybeSingle();
@@ -47,21 +50,16 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (!order) {
-      return NextResponse.json(
-        { error: "Order not found." },
-        { status: 404 }
-      );
+    if (!order || order.id !== orderId) {
+      return json({ error: "Order unavailable." }, 404);
     }
 
     if (!["pending", "paid"].includes(order.status)) {
-      return NextResponse.json(
-        {
-          error:
-            "This order cannot be fulfilled from its current status.",
-        },
-        { status: 409 }
-      );
+      return json({ error: "Order unavailable." }, 409);
+    }
+    if (order.status === "pending" && order.expires_at !== null
+      && (!Number.isFinite(Date.parse(order.expires_at)) || Date.parse(order.expires_at) <= Date.now())) {
+      return json({ error: "Order unavailable." }, 409);
     }
 
     const recipientEmail = order.customer_email?.trim();
@@ -190,39 +188,16 @@ export async function POST(request: NextRequest) {
     const fulfilledTickets =
       tickets as FulfilledTicket[];
 
-    return NextResponse.json({
+    return json({
       success: true,
       development: true,
       orderId: order.id,
       orderNumber: order.order_number,
       ticketCount: fulfilledTickets.length,
       emailQueued: claims.length > 0,
-      tickets: fulfilledTickets.map((ticket) => {
-        const claim = ticket.newly_created
-          ? claimsByHolder.get(ticket.order_holder_id)
-          : undefined;
 
-        return {
-          id: ticket.ticket_id,
-          ticketNumber: ticket.ticket_number,
-          claimToken: claim?.token,
-          claimExpiresAt: claim
-            ? ticket.claim_token_expires_at
-            : undefined,
-        };
-      }),
     });
-  } catch (error) {
-    console.error("Development payment error:", error);
-
-    return NextResponse.json(
-      {
-        error:
-          error instanceof Error
-            ? error.message
-            : "Unexpected error.",
-      },
-      { status: 500 }
-    );
+  } catch {
+    return json({ error: "Unable to complete development checkout." }, 500);
   }
 }

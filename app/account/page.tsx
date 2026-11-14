@@ -148,7 +148,7 @@ export default function AccountPage() {
             </h2>
 
             <p className="mt-3 max-w-2xl text-zinc-400">
-              Your account isn't linked to a NOD player record yet.
+              Your account isn&apos;t linked to a NOD player record yet.
               Once you purchase a ticket or link an existing ticket,
               your event history will appear here.
             </p>
@@ -194,7 +194,7 @@ export default function AccountPage() {
 
               {history.length === 0 ? (
                 <div className="mt-6 rounded-2xl border border-zinc-800 bg-zinc-900 p-8 text-zinc-400">
-                  You don't have any event history yet.
+                  You don&apos;t have any event history yet.
                 </div>
               ) : (
                 <div className="mt-6 space-y-4">

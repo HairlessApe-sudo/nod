@@ -1,0 +1,115 @@
+NOD — Future local ownership integration testing (Assignment 05)
+Status: PREPARATION ONLY. No database/container/cloud infrastructure installed,
+started, created, reset, migrated or exercised during this assignment.
+This supersedes Assignment 04's suggestion of a separate cloud test project.
+
+Minimum future requirements, subject to separate product-owner approval
+
+  1. An isolated local Supabase runtime, bound to loopback, with PostgreSQL 17
+     compatible with the captured hosted schema, Supabase Auth, PostgREST and the
+     standard anon/authenticated/service_role roles. Plain PostgreSQL can test
+     SQL grants/locks but cannot alone prove the full Auth/PostgREST user journey.
+     The conservative documented CLI path uses a Docker-compatible container
+     runtime; runtime selection, installation, downloads and startup are future
+     approval decisions. No experimental/native alternative is selected here.
+  2. Existing Node/npm dependencies and a compatible psql client. No new Node
+     testing framework is required. CLI version/config/ports must be verified
+     against its official documentation when setup is actually approved.
+  3. A reviewed secret-free schema-only bootstrap, including existing tables,
+     constraints, identity sequences, indexes, grants, RLS, custom signup trigger
+     and function dependencies. The ownership migration is an incremental patch,
+     NOT a complete initialization of a blank Supabase project. The repository
+     currently lacks a complete initial migration. Do not restore the production
+     backup or import Auth users, operational queues or application records.
+     Assignment 03 catalog evidence describes schema but omits identity details
+     needed for a fully faithful replay; extract/review missing schema metadata
+     read-only only if later necessary. Do not invent a replacement schema and
+     then treat passing tests against it as proof of production compatibility.
+  4. Synthetic local users, profiles, participants, events, order/ticket fixtures
+     only. Use local-only generated API keys and synthetic claim-encryption
+     material, never production user data, service credentials or signing keys.
+     Disable outbound payments, Resend sends, workers, real SMTP and scheduling.
+     Use a local mail capture service or mocks for Auth confirmation flows.
+  5. A dedicated local configuration outside tracked application secrets.
+     Do not reuse or rewrite the current production-connected .env.local.
+     Verify that loopback ports are the actual disposable local runtime, not
+     an SSH proxy, port-forward or tunnel to the hosted database.
+
+Prepared local-only launcher and SQL tests
+
+  scripts/run-local-ownership-tests.mjs
+  tests/sql/participant-ownership.isolated.sql
+
+Safe to run now (no client process, network, or database connection):
+  node scripts/run-local-ownership-tests.mjs --check
+
+The launcher does not load dotenv, link a project, apply migrations or start
+services. It rejects nonliteral-loopback hosts and malformed ports. Child psql
+receives an allowlisted environment, fixed local database/user, -X semantics,
+no password prompt, a disabled external password file and synthetic local-only
+credentials. Inherited PGSERVICE/PGSERVICEFILE/PGOPTIONS/PGHOST/DATABASE_URL and
+Supabase credentials are not forwarded. NOD_LOCAL_TEST_PASSWORD, if supplied
+later, must be a synthetic local credential. No password appears in argv/output.
+The default local password is the publicly documented synthetic Supabase default;
+it is not a hosted secret or an invitation to use it outside disposable local tests.
+
+After local setup is separately approved and verified:
+  - Bootstrap the reviewed baseline in the disposable local runtime.
+  - In that LOCAL database only, establish a durable fixture safety marker:
+      ALTER DATABASE postgres SET nod.test_environment = 'synthetic-local';
+    Reconnect before checking the marker. Never set it on hosted NOD or a tunnel.
+    This SQL is documentation, not a command executed during Assignment 05.
+  - Review/apply the ownership migration in that disposable local schema only.
+  - Explicitly opt into the prepared runner with NOD_ALLOW_LOCAL_DB_TESTS=1 and
+    --run. Both are required; the SQL also refuses fixtures if the pre-established
+    database marker is absent. The runner does not inject/spoof that marker.
+  - Optional LOCAL settings: NOD_LOCAL_TEST_HOST (127.0.0.1 or ::1 only),
+    NOD_LOCAL_TEST_PORT (default 54322), NOD_LOCAL_TEST_PSQL (client executable),
+    NOD_LOCAL_TEST_PASSWORD (local-only secret). No production configuration is
+    required. An approved execution invocation may be supplied at that time.
+
+The SQL fixture suite uses synthetic UUIDs and example.invalid addresses. It
+checks signup-trigger profile creation, ordinary edits, protected-column denials,
+retired RPC denial, service-only RPC denial from browser roles, invalid/expired/
+consumed tokens, existing-owner conflict, valid claim, preserved links and
+own-versus-cross-user RLS visibility. It rolls back fixture table changes.
+Sequence increments can survive ROLLBACK, so this is NOT safe production testing.
+The launcher and its guards have been unit-tested; the SQL has NOT been executed.
+
+Remaining real-database acceptance matrix
+
+  - Migration parsing/execution and atomic failure on an unmet precondition;
+    table AND column effective ACLs, role inheritance, browser role attributes;
+    invoker CURRENT_USER behavior, trigger execution and signup compatibility.
+  - Supabase browser REST/PATCH/INSERT/upsert attempts: legitimate ordinary edits
+    succeed, protected assignments/clears fail, cross-user data stays inaccessible.
+  - Real Auth signup/login and PostgREST session context, not just SET ROLE tests.
+  - Same token/two accounts, same token/same account, two holders/one account,
+    two accounts/two tickets/one holder, existing matching/conflicting links.
+    Use two or more independent database connections; an abstract mock mutex is
+    not a test of PostgreSQL row locks or unique-index contention.
+  - Expiry while waiting for locks and immediately before token consumption;
+    null-expiry legacy policy must be explicitly accepted or separately changed.
+  - Inject a failure after profile update, zero-row ticket consumption and
+    statement/lock timeout. Verify no partial ownership/claim state remains.
+  - A client disconnect/time-out after commit must not create a second claim.
+    Recovery of a lost successful response is an unresolved product workflow;
+    never revive consumed tokens or reset legitimate links automatically.
+  - Signup, profile edits, existing ownership, own tickets/history and forbidden
+    cross-user participant/ticket/history rows through the actual browser/API.
+    Check the player_event_history view through actual API sessions as well.
+    Captured Assignment 03 metadata confirms security_invoker=true, consistent
+    with preserving the underlying people/ticket RLS boundary; that metadata
+    check does not replace runtime regression tests.
+  - Coordinated migration/route rollout and safe rollback that retains ownership
+    restrictions, plus a full production build against local-only configuration.
+
+Static assertions and the in-memory transaction specification model provide
+regression checks and expected outcomes; neither is SQL runtime validation.
+No local database, Docker or extra cloud project is needed to continue the
+current mocked/static development baseline.
+
+Authoritative references consulted for planning (not instructions executed):
+  Supabase docs: Local Development & CLI; Docker and native runtimes.
+  PostgreSQL 17 manual: GRANT; Explicit Locking; Row Security Policies.
+Verify current supported versions and commands again when setup is approved.

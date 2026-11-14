@@ -1,0 +1,188 @@
+Assignment 08 — Checkout and Privacy Hardening
+Status: COMPLETE for the authorized local application/mock scope. Independent
+security review and preservation addendum passed; no unresolved acceptance gaps.
+Not public-launch, production-payment or migration approval.
+
+Scope and implementation
+
+- app/api/orders/draft/route.ts validates the entire bounded request before
+  database work, obtains prices from the published event's active ticket types,
+  and preserves the existing order/order-item/holder structures. Only after all
+  inserts succeed does it issue an order-scoped HttpOnly receipt cookie.
+- app/checkout/success/page.tsx verifies that cookie BEFORE any privileged order
+  lookup. An order UUID, customer email, profile pointer or caller-supplied claim
+  argument is never authorization. The paid confirmation projects only order
+  number and EUR total. Emails, participant details, provider identifiers, claim
+  tokens and raw privileged records are not rendered. Invalid, unowned, unpaid,
+  missing or unavailable orders share a generic state. Legacy extra query
+  arguments are redirected to a clean, constant local confirmation path.
+- Success metadata is no-index/no-follow/no-referrer and the route is dynamic.
+  Mutation API responses are private/no-store/no-referrer. Return-page input is
+  not echoed; valid UUIDs link only to the same proof-protected confirmation.
+- Development simulation now enforces the conditions below before body parsing,
+  private lookup, token generation or fulfillment. It also requires the receipt
+  for the exact order and rejects expired pending orders. Its browser response
+  no longer returns ticket IDs, participant data or claim tokens.
+- CheckoutForm no longer transfers claim tokens/expiry through success URLs.
+  Ticket claim links remain in the existing encrypted email delivery path;
+  ticket claiming itself, its explicit confirmation and Auth return flow are
+  unchanged. Email delivery was not exercised.
+- The same receipt/Origin/body guard was added before the existing Mollie
+  creation route's configuration lookup/provider calls. The provider requests,
+  payment structures, webhook and fulfillment logic below that guard are
+  unchanged. Mollie remains deferred; no provider call was executed.
+- Shared selection validation is used by the server checkout page and draft
+  API. The selector reflects the same per-order bound without claiming stock
+  reservation. No database function, migration or inventory design was changed.
+
+Authorization design and rationale
+
+The historical orders.customer_id FK targets people, not Auth users, and the
+existing guest draft does not populate it. Using profiles.person_id would rely
+on an ownership boundary whose migration remains unapplied. Matching an
+unverified purchaser email or merely knowing a UUID is not proof of ownership.
+
+New guest drafts therefore receive a scoped possession capability in an
+HttpOnly cookie. This preserves same-browser guest checkout without new tables,
+servers, accounts, secrets in Git or a new participant-linking mechanism.
+
+lib/checkout-access.ts derives a checkout-only HMAC-SHA256 key via HKDF from the
+existing TICKET_CLAIM_ENCRYPTION_KEY. The root must be canonical base64 encoding
+exactly 32 bytes. Missing/malformed key configuration fails closed; draft
+creation returns a generic 503 BEFORE any database operation. Root material is
+never used directly as the receipt MAC key or sent to the browser. Separate
+purpose strings isolate this use from existing email encryption.
+
+The signed versioned payload binds the exact order UUID, issue/expiry times and
+random nonce. Verification is length-bounded, validates canonical encoding and
+times, expires after 24 hours, and compares equal-length MACs with timingSafeEqual.
+The cookie is host-only, HttpOnly, Path=/, SameSite=Lax, with 24-hour max-age.
+Outside NODE_ENV=development it uses __Host- prefix and Secure. Local development
+uses a separate nod-dev-order- prefix so HTTP loopback testing is possible.
+SameSite=Lax preserves external top-level provider returns; it is NOT the sole
+CSRF control. All guarded mutations require an exact matching Origin and reject
+cross-site/same-site fetch metadata. A browser receipt is guest checkout
+possession, not proof of a person's verified identity or account ownership.
+
+A cookie for another order, tampering, expiry or invalid signing configuration
+cannot authorize a lookup. Authorized same-browser customers can read a minimal
+paid summary; no authentication or participant association is silently created.
+
+Explicit simulation conditions (ALL required)
+
+  NODE_ENV === development
+  PAYMENT_PROVIDER === development
+  ENABLE_DEVELOPMENT_PAYMENTS === true (the literal lowercase string)
+  VERCEL and VERCEL_ENV absent/empty (hosted preview deployments also denied)
+  NOD_SITE_URL is an HTTP(S) localhost/127.0.0.1/[::1] origin with no path,
+    credentials, query or fragment
+  Request URL origin equals that configured local origin
+  Origin header exactly matches request origin, with no cross-site/same-site
+    fetch metadata
+  JSON request is bounded and contains a valid UUID
+  Valid, unexpired receipt cookie for that exact order
+  Supported pending/paid state; pending order has not expired
+
+NODE_ENV=production is always denied, including with provider and opt-in
+misconfigured. Undefined/test/staging modes are not development. Bind any future
+development server to loopback; do not expose a development process through a
+public proxy or point simulation at production data. The hostname guard is not
+proof of the TCP peer or an isolated Supabase project. No development configuration
+was enabled or changed for this assignment. No payment simulation was invoked
+over HTTP. Permitted-branch tests execute the real route with RPC/encryption
+stubs only; no actual payment, ticket fulfillment or email queue operation ran.
+
+Input bounds
+
+  1..20 tickets per selected category; at most 20 tickets TOTAL per order.
+  At most 20 distinct UUID category IDs; duplicates are rejected case-insensitively.
+  Valid identifier spelling is preserved, not repaired. Ticket categories must
+  belong to the selected published event, be active and within supported sale
+  windows; malformed catalog values fail closed.
+  URL selection is all-or-nothing, <=2048 characters before splitting, with
+  positive decimal integers only. Arrays, exponent/fraction/extra-delimiter
+  syntax, partial invalid entries and oversized quantities are rejected before
+  queries or holder allocation.
+  API quantity values must be numbers and integers, not coercible strings.
+  JSON body <=128 KiB, enforced while streaming even with false Content-Length.
+  Holder count must exactly equal validated quantity before writes. Required
+  first/last names <=128 chars each; emails <=254, phone <=32, dietary text <=1000.
+  Contact fields are data, never authorization. Browser prices are ignored;
+  database totals must remain safe nonnegative integers within PostgreSQL int4.
+
+These bounds do NOT reserve stock or enforce atomic event capacity.
+
+Verification
+
+Pre-change baseline: 284 automated tests passed.
+Current parent validation: 396 tests passed; 0 failed/cancelled/skipped.
+TypeScript: passed.
+ESLint: 0 errors, 2 existing navigation warnings at account/page.tsx:76 and
+CheckoutForm.tsx:151 (shifted by removal of token forwarding).
+Production build: passed.
+Independent security review: no application security/logic defects; acceptance
+held solely on preservation measurement. The reviewer compared raw .git/index
+bytes with a manifest hash captured from git diff --cached --binary. Parent
+recomputed the staged patch and it matches the baseline exactly. Raw index
+metadata was never fingerprinted; no claim of byte-identical metadata is made.
+Independent preservation recheck PASSED (deleg_35a44e08): the cached binary-diff
+hash, staged/working migration bytes and all 107 protected files match baseline.
+The original hold is resolved as a comparison error; no application fix or Git
+restoration was needed. Full review also passed 15 additional adversarial
+in-memory assertions. Both original findings and the verification addendum are
+retained in docs/assignment-08-independent-review.json.
+
+Coverage includes unauthorized/valid/missing/mismatched confirmation, projection
+redaction, invalid/missing keys, tampered/cross-order/expired/future/canonical MAC
+proofs, production and misconfigured simulation denial, Origin/proof guards,
+malformed/oversized/duplicate/aggregate selections, valid quantity boundaries,
+malformed bodies, DB failures, and unchanged mocked fulfillment/email arguments.
+Observed red regressions preceded the core fixes (production simulation, proof
+issuance, premature quantity I/O, key failure, confirmation disclosure and token
+URL forwarding). Synthetic fixture values are not hosted records.
+
+Logs: <LOCAL_WORKSPACE>/NOD-assignment08-evidence/
+No A08 browser/provider/hosted SQL/Auth integration was run. The A07 browser
+results are historical and are not reused as proof of new cookie transport.
+
+Preservation and remaining risks
+
+- Protected baseline: 116 file fingerprints; only the named checkout/API/form/
+  selector/test exceptions changed. Additional named exception: the Mollie
+  creation route's pre-provider authorization guard. Index/staged SQL, prior
+  claim/Auth/public visitor functionality and dependency files are preserved.
+- Historical November 13 metadata has orders RLS enabled and no orders policies;
+  table ACLs alone are not row access. This is not a fresh hosted authorization
+  test. No RLS/grants/schema changes were made or proposed here.
+- The A04 ownership migration remains unchanged and unapplied. It is still a
+  separate release prerequisite; receipt authorization does not fix that model.
+- Existing draft inserts are not transactional/idempotent. DB failure after an
+  earlier insert can leave a partial pending draft; no receipt is issued on
+  failure, but cleanup/retry semantics need future design.
+- Inventory/capacity and final eligibility are not atomically reserved/rechecked
+  by this assignment. Concurrent orders, overselling, cancellation, expiry races
+  and free-ticket fulfillment remain separate backend work.
+- UUID-only historical bookmarks, another browser, cleared cookies or receipts
+  older than 24 hours cannot show a private summary. Existing emailed claim links
+  and account ticket history remain the recovery route, not an unproven receipt
+  reissue endpoint. Long-lived/account-bound order recovery needs separate design.
+- Guest receipts are independent of Auth sign-out. On a shared browser, anyone
+  holding its guest receipt may view that minimal order summary until expiry.
+  There is no per-receipt server revocation; root-key rotation invalidates all
+  receipts and also needs careful planning for existing encrypted email payloads.
+  Multi-instance key consistency, real HTTPS cookie transport, browser eviction,
+  Auth/DB integration and provider delivery are not runtime-verified here.
+- Broad anonymous draft abuse/rate limiting and deployment-level Cookie/URL log
+  redaction are not solved by quantity/body bounds. Never log Cookie headers or
+  legacy token-bearing URLs. The first request of an old token URL cannot be
+  retroactively removed from upstream logs by a redirect.
+- Mollie provider behavior and its existing authorized response contract remain
+  deferred/unverified. This assignment is not permission to enable it or launch.
+
+Recommended next assignment
+
+Design/review atomic, idempotent draft creation and inventory/capacity enforcement,
+including expiry/retry/rollback and free-ticket rules, alongside a privacy-safe
+account/receipt recovery contract. Prepare tests for an explicitly approved
+isolated hosted Supabase target; do not apply production SQL or create new
+infrastructure automatically. Stop here; no next assignment has started.

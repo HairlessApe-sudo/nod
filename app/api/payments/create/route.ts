@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { checkoutCookieName, verifyCheckoutAccess } from "@/lib/checkout-access";
+import { isUuid } from "@/lib/checkout-selection";
+import { CHECKOUT_RESPONSE_HEADERS, readCheckoutBody, sameOriginCheckoutRequest } from "@/lib/checkout-security";
 
 const MOLLIE_API_URL = "https://api.mollie.com/v2/payments";
 
@@ -21,6 +24,21 @@ export async function POST(
   request: NextRequest
 ) {
   try {
+    // A10 visitor deployment does not authorize production payment operations.
+    if (process.env.NODE_ENV === "production") return NextResponse.json(
+      { error: "Payments are unavailable during deployment validation." },
+      { status: 503, headers: { "Cache-Control": "no-store" } }
+    );
+    // The deferred provider implementation below remains unchanged.
+    const deny = (error: string, status: number) => NextResponse.json({ error }, { status, headers: CHECKOUT_RESPONSE_HEADERS });
+    if (!sameOriginCheckoutRequest(request)) return deny("Checkout request denied.", 403);
+    let body: Record<string, unknown>;
+    try { body = await readCheckoutBody(request); }
+    catch { return deny("Invalid checkout input.", 400); }
+    const orderId = body.orderId;
+    if (!isUuid(orderId)) return deny("Invalid checkout input.", 400);
+    if (!verifyCheckoutAccess(orderId, request.cookies.get(checkoutCookieName(orderId))?.value)) return deny("Order unavailable.", 404);
+
     const mollieApiKey =
       process.env.MOLLIE_API_KEY;
 
@@ -39,18 +57,6 @@ export async function POST(
       );
     }
 
-    const body = await request.json();
-
-    const orderId = String(
-      body.orderId ?? ""
-    ).trim();
-
-    if (!orderId) {
-      return NextResponse.json(
-        { error: "Missing order ID." },
-        { status: 400 }
-      );
-    }
 
     // --------------------------------------------------------
     // Load order

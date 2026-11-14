@@ -37,6 +37,11 @@ function centsFromMollieValue(value: string): number {
 
 export async function POST(request: NextRequest) {
   try {
+    // A10 has no authorization to process production payments or mutate orders.
+    if (process.env.NODE_ENV === "production") return NextResponse.json(
+      { error: "Payments are unavailable during deployment validation." },
+      { status: 503, headers: { "Cache-Control": "no-store" } }
+    );
     const mollieApiKey = process.env.MOLLIE_API_KEY;
 
     if (!mollieApiKey) {

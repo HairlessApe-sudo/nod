@@ -1,0 +1,328 @@
+NOD — Assignment 06: Authenticated ticket-claim journey
+
+HISTORICAL SNAPSHOT — superseded by Assignment 06B's explicit-confirmation
+lifecycle. See docs/assignment-06b-ticket-claim-lifecycle.txt for current
+implementation, validation and independent-review status. The findings and
+status below describe the preceding Assignment 06 snapshot, not current code.
+No deployment or migration application is authorized by either report.
+
+Date: November 13, 2026
+Status: NOT COMPLETE — final independent review failed on a remaining medium
+lifecycle defect: an ambiguous settled mutation can be automatically replayed
+after effect remount. Two focused correction cycles have been completed; work
+is paused for product-owner review before another implementation pass.
+Authoritative consumed-link ownership remains a separate approval-blocked gap.
+No database changes have been made. Do not deploy this snapshot.
+
+Intended journey
+  Open the original /claim-ticket claim link -> validate token syntax -> check
+  session -> offer login/registration if needed -> retain an allowlisted claim
+  target in short-lived per-tab session storage -> navigate using an opaque
+  return handle only -> authenticate -> return to the validated original target
+  -> submit once through the token-authorized API -> show sanitized event,
+  ticket and participant information, or a structured safe error.
+
+Initial confirmed inconsistencies (corrected locally in this assignment)
+  - The claim page reads event/player at the top level and a ticket status that
+    the API/RPC does not supply. The actual RPC nests event/player in ticket.
+  - Login always redirects to /account. Signup does not complete claim return
+    navigation. Neither preserves the original claim target.
+  - The claim page automatically posts from an effect with no shared in-flight
+    protection, allowing duplicate requests during remount/effect replay.
+  - Provider errors are not a shared discriminated response contract.
+  - Successful RPC data currently includes identifiers/email not needed by this UI.
+
+Security boundary and scope decision
+  Preserve the staged ownership migration, RLS, service-only RPC, verified actor,
+  token hashing and single transactional claim call. No direct profile ownership
+  mutation, UUID-only linkage, new privileged read fallback or migration change.
+
+  The RPC clears the token hash on consumption. It cannot distinguish an invalid
+  link from an already-consumed link, nor identify the previous claimant using
+  that link. A scope/approval question received no answer. Keep SQL unchanged:
+  show an honest invalid-or-used outcome, not a fabricated other-user assertion.
+  Same-user repeat confirmation may rely only on an actual successful receipt
+  cached in memory for the same authenticated browser session; that is UI evidence,
+  not new server authorization. Generic already-claimed and account/participant
+  ownership conflicts remain separate safe outcomes with no other-person details.
+  Full server-side same-versus-other resolution needs separate product approval
+  and future database integration validation; it is not implemented implicitly.
+
+Privacy/authentication decisions
+  - One shared typed/sanitized response contract, no token/hash/actor/person/order
+    IDs or participant email in public response bodies or error messages.
+  - No claim token in login/signup query strings, user metadata, confirmation
+    redirect parameters, analytics, console logs or error reports.
+  - Opaque return handles resolve only to an exact same-site claim path with one
+    valid token parameter. Reject external/protocol-relative/backslash/control-
+    character/extra-parameter targets. Expire per-tab entries and fail closed.
+  - Storage unavailable: keep the original claim tab and offer authentication in
+    another tab, then recheck the original claim; never place the token in a
+    fallback unrelated URL. Email-confirmation flows may require returning to
+    the original tab; cross-browser/tab storage cannot be assumed.
+  - Original emailed claim URL necessarily reaches its origin; metadata/referrer
+    protection cannot erase that initial hosting access log. No deployment/log
+    infrastructure is changed. Production log-redaction review remains separate.
+
+Implementation delivered
+
+  app/claim-ticket/page.tsx
+    Uses the shared contract, lifecycle controller and typed view. Auth/session
+    changes invalidate stale responses. It preserves in-flight work across effect
+    replay and uses safe authentication return handles. On storage failure it
+    retains the original claim tab and offers a noreferrer new-tab fallback.
+
+  components/TicketClaimResult.tsx
+    Displays event name/start/end (Amsterdam time), ticket number, participant
+    name and confirmed claim state. Does not invent an attendance/ticket status
+    that the RPC does not return. Includes loading, authentication, success,
+    same-session receipt, invalid-or-used, expired, already-claimed, ownership
+    conflict and temporary-failure presentations. React escapes display text.
+
+  lib/ticket-claim-contract.ts
+    Shared browser/server discriminated ClaimResponse, ClaimSuccess, ClaimFailure,
+    ClaimErrorCode and ClaimedTicket types. Runtime validation and projection
+    strip unneeded IDs, email, hashes, claim metadata and unknown nested fields.
+    Error messages are reconstructed from allowlisted codes, not provider text.
+    Positive safe-integer ticket numbers and valid event timestamps are required;
+    unsafe/incomplete RPC responses fail closed, not as a false success.
+
+  app/api/tickets/claim/route.ts
+    Verifies the bearer through Auth, hashes the validated token, calls the same
+    service-only transactional RPC exactly once and projects the shared public
+    display contract. No direct table access or ownership-write fallback.
+    Structured errors have stable public codes and generic text. Unknown/provider
+    failures and malformed success data are TEMPORARY_FAILURE/503. Responses
+    specify no-store and no-referrer; logs contain no request/provider data.
+
+  lib/ticket-claim-client.ts and lib/ticket-claim-flow.ts
+    Coalesce in-flight requests by user and claim across access-token rotation
+    and effect remount. Completed display receipts still require the exact
+    access-token context. Cache receipts in memory only, with five-minute expiry
+    and at most 16 entries; never treat them as new database authorization.
+    Active entries are not evicted to start duplicates. A 15-second timeout
+    aborts the browser request and reports an ambiguous outcome. Mounted journeys
+    do not automatically retry it, but the residual settlement/remount defect
+    below violates that protection across remount. A server may already have
+    committed: the UI advises checking the
+    account before retrying. Generation/disposal guards suppress old-account,
+    old-token and abandoned-effect results. Signing out invalidates display
+    receipt caching but retains unresolved coalescing locks until settlement.
+    The corrected coordinator observes exact SDK session context: refresh alone
+    cannot start a concurrent mutation or discard a confirmed same-user success.
+    Only a completed pre-RPC authentication rejection can trigger one bounded
+    attempt with newer credentials while the current coordinator remains active.
+    Settled ambiguous errors currently lose their shared protection on remount;
+    therefore a blanket no-automatic-replay guarantee is NOT established.
+    Pre-submission session-discovery failures can recover from a valid SDK session
+    because no mutation has started; they are not treated as uncertain claims.
+
+  lib/claim-auth-return.ts and lib/claim-auth-flow.ts
+    Session-storage mappings use random canonical UUID-v4 handles, an exact
+    local claim-path allowlist, and 30-minute logical expiry. No localStorage,
+    cookies or server-side token mapping is introduced. Malformed/expired/future
+    records and unavailable storage fail closed. Successful authenticated return
+    consumes the mapping; failures/email-confirmation retention do not.
+    A TTL rejects old records on access; it is not a background physical purge.
+    Entries otherwise remain tab-scoped until consumption or tab closure.
+
+  app/login/page.tsx and app/signup/page.tsx
+    Use safe router navigation and preserve only the opaque handle when switching
+    between login/signup. Valid immediate sessions return to the original claim;
+    signup requiring email confirmation retains the handle and explains how to
+    return to the original tab and sign in. Invalid/missing return state falls
+    back to /account, never an arbitrary URL. Synchronous in-flight form guards
+    prevent duplicate submissions. Password input is cleared after confirmation
+    is required. Provider errors are generic and no claim context enters signup
+    metadata or emailRedirectTo. No actual authentication/email was triggered.
+
+  app/claim-ticket/layout.tsx, app/login/layout.tsx, app/signup/layout.tsx
+    Server metadata sets no-referrer and noindex/nofollow. Generated production
+    HTML was inspected to confirm these tags. These are privacy/indexing controls,
+    not authentication or a guarantee that hosting logs omit the initial URL.
+
+Public API contract compatibility
+
+  The success body is success:true plus ticket.ticket_number, ticket.event
+  (name, starts_at, ends_at) and ticket.player (first_name, last_name).
+  Failures are success:false, an allowlisted code and a canonical error message.
+  The old raw ticket/event/person IDs and participant email are intentionally
+  omitted. Only one production-code consumer was found, the new claim client;
+  this is a coordinated local API/frontend contract update, not a deployed change.
+
+  Error categories are AUTH_REQUIRED, INVALID_REQUEST, INVALID_OR_USED, EXPIRED,
+  ALREADY_CLAIMED, ACCOUNT_LINK_CONFLICT, PARTICIPANT_LINK_CONFLICT,
+  PROFILE_NOT_FOUND, CLAIM_NOT_AVAILABLE, CLAIM_CONFLICT and TEMPORARY_FAILURE.
+  These public codes do not expose raw SQLSTATEs or provider diagnostics.
+
+Local checks after both corrections — NOT final acceptance
+
+  npm test:             185 tests, 185 passed, 0 failed/cancelled/skipped
+  npm run typecheck:    PASS
+  npm run lint:         PASS, 0 errors and 2 pre-existing navigation warnings
+  npm run build:        PASS, optimized build and static generation completed
+  Generated HTML:      claim/login/signup referrer and robots metadata PASS
+  Git whitespace:      staged and unstaged diff checks PASS
+  Private-value scan:  repository candidates and browser assets PASS
+  Migration/lockfile:   no unstaged changes; migration remains staged/unapplied
+
+  The remaining warnings are in app/account/page.tsx and
+  components/CheckoutForm.tsx. The prior login warning was removed by using
+  router navigation. No lint rules were relaxed and no dependencies installed.
+
+  New native node:test coverage includes strict return-target/handle/TTL/storage
+  validation, redirect attacks, immediate signup, confirmation then login,
+  sanitized provider failures and payload isolation; actual API/public contract
+  projection; network/timeout/401/malformed-response states; duplicate request
+  prevention and stale-account suppression; real React server rendering of the
+  view and pages, escaping untrusted text and avoiding token output; and a fully
+  mocked login-return -> actual API handler -> actual client/view-state pipeline.
+  A disposed/remounted journey test proves one shared in-flight HTTP request.
+  Actual-page-effect regressions cover same-user refresh plus remount, shared
+  pending-lock retention, stale 401 recovery, bounded retries, ambiguous outcomes,
+  discovery failure recovery, delayed initial Auth snapshots/lookups, account
+  switching, sign-out and effect disposal. Non-401 responses with an Auth-like
+  body cannot be treated as proof that a mutation was safely rejected.
+
+  Tests execute actual TS modules via the installed TypeScript transpiler and
+  an allowlisted VM loader. Real Supabase/secret-bearing modules, dotenv, process
+  environment and unrestricted network calls are unavailable there. Existing
+  ownership tests remain; their HTTP expectations/fixtures were updated for the
+  new sanitized contract, not to relax ownership or SQL checks.
+
+Important outcome limitation — explicit incomplete acceptance criterion
+
+  Fresh valid claims and same-session repeat receipts are covered. NOD02 can show
+  a generic already-claimed state, and ownership conflicts have accurate safe
+  messages. But the unchanged RPC erases the hash after consumption. A later
+  standalone/reloaded link cannot prove whether it is invalid, claimed by this
+  user, or claimed by someone else. It returns INVALID_OR_USED. A participant
+  linked to another account is NOT reported as proof that this ticket was already
+  claimed by that account. No other participant information is shown.
+
+  Therefore authoritative same-versus-other ticket-claim outcomes for arbitrary
+  consumed links are NOT implemented. The scope clarification timed out; silence
+  was not treated as approval to retain hashes, introduce a receipt store, add
+  privileged lookup paths, or modify the security migration. This is a remaining
+  requested capability, not something the mocked tests establish or waive.
+
+Remaining integration dependencies and limitations
+
+  - Ownership migration is unchanged and unapplied. Hosted Auth/RLS/RPC behavior,
+    real SQL atomicity/concurrency and actual claim records remain unverified.
+  - No real user/account/order/ticket was created, no hosted record modified, no
+    payment/email endpoint exercised and no infrastructure/service was started.
+    Build prerendering may retain the existing anonymous nod_config read.
+  - Real browser navigation/effect replay, Auth persistence/cross-tab events and
+    email-confirmation redirects still need future local integration testing.
+    Component rendering and mocked lifecycle tests are not browser automation.
+  - Return handles work in the original tab, not arbitrary browsers/new tabs.
+    Email confirmation users are instructed to return there; lost/expired state
+    requires reopening the original ticket link. If the browser blocks Auth
+    persistence too, the user must enable suitable browser storage or sign in
+    in a context where the claim can continue. No production Auth configuration
+    or confirmation redirect allowlist was changed.
+  - A timeout/disconnect can occur after a committed claim. No automatic replay,
+    token revival, ownership reset or false rollback claim is introduced.
+  - Session storage and browser memory are readable by same-origin JavaScript;
+    this does not defend against an already-compromised origin/XSS. No analytics
+    was added. Original claim URLs still need production access-log redaction
+    review before release; this task did not modify hosting infrastructure.
+
+Git and scope
+
+  main remains at 78166fea69721b400a4b55a5fb0f4a00d3580911. Existing Assignment
+  04/05 work and the staged SQL proposal were preserved. New/modified frontend,
+  API, helper, test and documentation files are local/uncommitted. No further
+  staging, commits, pushes or deployment occurred in Assignment 06. The database
+  migration, RLS, environment files, dependencies and deployment configuration
+  were not changed. The old RPC response itself is unchanged; only its public
+  API projection and browser consumer were aligned.
+
+Recommended immediate action — finish Assignment 06 before a new assignment
+
+  Resolve the automatic-mutation lifecycle design. Recommended correction:
+  require an explicit user Claim/Retry action on a newly mounted authenticated
+  claim page, while retaining shared in-flight deduplication. This avoids an
+  automatic POST after a potentially committed operation without any SQL change.
+  An alternative is a bounded, non-PII ambiguous-outcome barrier surviving
+  remounts, cleared only by explicit retry; its reload/expiry/clear semantics must
+  be designed explicitly rather than silently losing the guard.
+
+  Two automatic correction/re-review cycles have failed to close every lifecycle
+  case, so another blind patch is not being started. Obtain product-owner review
+  of the next focused correction/design before continuing. Preserve the current
+  work; do not reset or discard earlier assignments.
+
+  Separately, obtain a product/security decision on authoritative idempotent
+  claim receipts and consumed-link self/other semantics. That requires a reviewed
+  server/RPC contract change and remains unapproved. Do not apply anything to
+  hosted Supabase, and do not start another assignment under this report.
+
+Independent review and correction status
+
+  Initial review found no concrete security concern but reproduced a medium
+  session-refresh defect in the actual page effect: INITIAL_SESSION with an old
+  access token, TOKEN_REFRESHED for the same user, and a delayed old-token 401
+  could publish authentication-required despite a fresh session being available.
+  User-ID-only Auth-event deduplication was insufficient. The reviewer ran 149
+  tests (excluding the local-runner refusal case), TypeScript, ESLint and Git
+  checks. Passing tests had not covered this actual page-effect race.
+
+  A separate fix context implemented the narrow correction in
+  app/claim-ticket/page.tsx and lib/ticket-claim-flow.ts, adding
+  tests/claim-page-session-race.test.mjs. The reproduced case failed first.
+  Same-user refresh now updates the coordinator's credential context without
+  starting a second pending POST. A completed old-credential authentication
+  rejection permits at most one recovery attempt with the latest SDK session;
+  repeated credential changes cannot publish a stale auth_required outcome.
+  Actual confirmed successes remain visible for that same user. Ambiguous
+  network/503/timeout outcomes are not automatically replayed. Newer account/
+  sign-out context invalidates previous publications and startup snapshots.
+  No server/API, SQL or claim-ownership authorization changes were needed.
+
+  The parent independently reran the corrected full suite: 168 passed. TypeScript,
+  ESLint (0 errors, 2 prior warnings) and a fresh optimized production build passed.
+  Re-review confirmed the original mounted-refresh issue was corrected but found
+  two additional medium lifecycle gaps. Refresh followed by effect remount could
+  launch two pending POSTs because the shared client's key included the access
+  token. A startup session-lookup failure also blocked a later valid SDK session
+  because the coordinator confused pre-submission discovery failure with an
+  ambiguous mutation failure. The reviewer ran 167 tests excluding the runner
+  refusal case, TypeScript, lint and extra actual-page synthetic probes.
+
+  A second separate fix context corrected both cases in the client/coordinator
+  and their regression tests. Shared pending entries now survive refresh,
+  remount and receipt clearing; completed receipt reuse remains exact-context
+  scoped. Followers wait for settlement and receive only a safe retry hint after
+  explicit HTTP 401, not the rejected token. Startup discovery failure recovery
+  is separate from ambiguous mutation failures. Red tests reproduced the gaps
+  before the correction. SQL/API authorization remains unchanged.
+
+  The parent reran final validation: 185 tests passed, TypeScript passed, ESLint
+  had 0 errors/2 prior warnings, and a fresh optimized production build passed.
+  FINAL RE-REVIEW FAILED. The reviewer confirmed both preceding defects are fixed
+  in their tested scopes, but reproduced one remaining medium lifecycle issue:
+
+    1. Start a claim under an initial session; observe a same-user token refresh.
+    2. Let the original request settle as HTTP 503, network rejection or timeout.
+    3. After TEMPORARY_FAILURE is shown, dispose/remount the effect with the fresh
+       session. A second POST starts without an explicit user retry.
+
+  Cause: lib/ticket-claim-client.ts deletes every non-success entry at settlement.
+  A replacement journey starts in loading state, with no shared memory that the
+  earlier mutation may have committed. The timeout probe's aborted browser signal
+  does not prove server rollback. SQL idempotency is still intended to protect
+  ownership, but it is not runtime-verified and does not justify implicit replay.
+
+  The reviewer ran 184 tests, excluding only the local-runner refusal case;
+  TypeScript and ESLint passed, with 2 prior warnings. Three additional actual-
+  page probes reproduced the residual error for 503, disconnect and timeout.
+  The parent independently reproduced the settled-503/remounted-journey case
+  using the real local client and journey with synthetic I/O: submission count
+  increased from one to two. No real requests or database operations occurred.
+
+  Code review reports no concrete security concern, but its logic verdict is
+  FAILED. Existing 185 passing tests do not cover every acceptance condition.
+  Assignment 06 is not complete or deployment-ready. Current code and prior work
+  are retained locally for review; no further automatic fix cycle is started.

@@ -1,0 +1,26 @@
+{
+  "provenance": "Schema-only facts captured in Assignments 03/04 on 2026-11-13; no records, keys or endpoints. Not a complete schema bootstrap.",
+  "columns": {
+    "profiles": ["id", "full_name", "phone", "active", "created_at", "updated_at", "person_id"],
+    "people": ["id", "first_name", "last_name", "email", "phone", "person_type", "notes", "created_at", "updated_at"],
+    "events": ["id", "name", "slug", "short_description", "description", "location_name", "location_address", "starts_at", "ends_at", "capacity", "status", "catering_included", "featured_image_url", "created_by", "created_at", "updated_at"],
+    "tickets": ["id", "ticket_number", "order_id", "order_item_id", "ticket_type_id", "event_id", "holder_id", "holder_first_name", "holder_last_name", "holder_email", "holder_phone", "dietary_requirements", "status", "qr_token", "checked_in_at", "checked_in_by", "created_at", "updated_at", "claimed_at", "claim_token_hash", "claim_token_created_at", "claim_token_expires_at", "claimed_by", "order_holder_id"]
+  },
+  "policies": [
+    { "table": "people", "name": "Users can view their own person record", "roles": ["authenticated"], "command": "SELECT", "using": "(id = ( SELECT profiles.person_id\n   FROM profiles\n  WHERE (profiles.id = auth.uid())))", "with_check": null },
+    { "table": "profiles", "name": "Users can update their own profile", "roles": ["authenticated"], "command": "UPDATE", "using": "(id = auth.uid())", "with_check": "(id = auth.uid())" },
+    { "table": "profiles", "name": "Users can view their own profile", "roles": ["authenticated"], "command": "SELECT", "using": "(id = auth.uid())", "with_check": null },
+    { "table": "tickets", "name": "Users can view their own tickets", "roles": ["authenticated"], "command": "SELECT", "using": "(holder_id = ( SELECT profiles.person_id\n   FROM profiles\n  WHERE (profiles.id = auth.uid())))", "with_check": null }
+  ],
+  "unique_indexes": [
+    { "table": "profiles", "name": "profiles_person_id_unique", "definition": "CREATE UNIQUE INDEX profiles_person_id_unique ON public.profiles USING btree (person_id) WHERE (person_id IS NOT NULL)" },
+    { "table": "tickets", "name": "tickets_claim_token_hash_unique", "definition": "CREATE UNIQUE INDEX tickets_claim_token_hash_unique ON public.tickets USING btree (claim_token_hash) WHERE (claim_token_hash IS NOT NULL)" }
+  ],
+  "history_view": { "name": "player_event_history", "owner": "postgres", "options": ["security_invoker=true"] },
+  "signup": {
+    "name": "handle_new_user",
+    "owner": "postgres",
+    "security_definer": true,
+    "definition": "CREATE OR REPLACE FUNCTION public.handle_new_user()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'public'\nAS $function$\r\nbegin\r\n    insert into public.profiles (\r\n        id,\r\n        full_name,\r\n        phone\r\n    )\r\n    values (\r\n        new.id,\r\n        coalesce(\r\n            new.raw_user_meta_data ->> 'full_name',\r\n            new.raw_user_meta_data ->> 'name'\r\n        ),\r\n        new.raw_user_meta_data ->> 'phone'\r\n    );\r\n\r\n    return new;\r\nend;\r\n$function$\n"
+  }
+}

@@ -1,9 +1,18 @@
 "use client";
 
-import { FormEvent, useState } from "react";
+import Link from "next/link";
+import { FormEvent, Suspense, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "@/lib/supabase";
+import { authReturnHref, getTabStorage } from "@/lib/claim-auth-return";
+import { signInForClaim } from "@/lib/claim-auth-flow";
 
-export default function LoginPage() {
+function LoginContent() {
+  const router = useRouter();
+  const query = useSearchParams();
+  const handles = query.getAll("return");
+  const handle = handles.length === 1 ? handles[0] : null;
+  const inFlight = useRef(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [message, setMessage] = useState("");
@@ -11,22 +20,18 @@ export default function LoginPage() {
 
   async function handleLogin(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-
+    if (inFlight.current) return;
+    inFlight.current = true;
     setLoading(true);
     setMessage("");
-
-    const { error } = await supabase.auth.signInWithPassword({
-      email,
-      password,
-    });
-
-    if (error) {
-      setMessage(error.message);
+    try {
+      const result = await signInForClaim(supabase.auth, { email, password }, getTabStorage(), handle);
+      if (result.kind === "authenticated") router.replace(result.target);
+      else setMessage(result.kind === "error" ? result.message : "Please finish confirming your account.");
+    } finally {
+      inFlight.current = false;
       setLoading(false);
-      return;
     }
-
-    window.location.href = "/account";
   }
 
   return (
@@ -42,7 +47,7 @@ export default function LoginPage() {
           </h1>
 
           <p className="mt-2 text-sm text-zinc-400">
-            Access your NOD account and event history.
+            {handle ? "Sign in to continue your ticket claim." : "Access your NOD account and event history."}
           </p>
 
           <form
@@ -103,8 +108,15 @@ export default function LoginPage() {
               {loading ? "Signing in..." : "Sign in"}
             </button>
           </form>
+          <p className="mt-6 text-center text-sm text-zinc-400">
+            Need an account? <Link href={authReturnHref("/signup", handle)} prefetch={false} className="text-white underline">Create account</Link>
+          </p>
         </div>
       </div>
     </main>
   );
+}
+
+export default function LoginPage() {
+  return <Suspense fallback={<main className="min-h-screen bg-zinc-950 p-12 text-white">Loading sign in...</main>}><LoginContent /></Suspense>;
 }

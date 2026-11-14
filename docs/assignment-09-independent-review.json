@@ -1,0 +1,66 @@
+{
+  "assignment": "09",
+  "review_batch": "deleg_525c044a",
+  "scope": "Local source-static and mocked review only; no deployment approval",
+  "passed": true,
+  "introduced_blockers": [],
+  "reviews": [
+    {
+      "area": "SQL, inventory and fulfillment",
+      "passed": true,
+      "security_concerns": [],
+      "logic_errors": [],
+      "independent_tests": {"passed": 75, "failed": 0},
+      "checks": [
+        "Historical fulfillment signatures and CR-normalized MD5 fingerprints matched.",
+        "Reviewed atomic draft writes, event/category capacity counting, scoped durable idempotency, replay and expiry.",
+        "Reviewed event/category/order locks, READ COMMITTED, payment ownership, durable zero-row payment review and legacy call graph.",
+        "Reviewed service-only permissions, private helpers, RLS/role preconditions and conservative rollback guidance."
+      ],
+      "nonblocking_findings": [
+        "Model refunded-payment replay differs from SQL rejection of an already-refunded payment row.",
+        "SQL-unit file inventory needed to distinguish companion A09 model/integration artifacts.",
+        "Version guard rejects below 17 but is not an upper bound or certification of newer majors.",
+        "Repeated cancellation is allocation-idempotent; SQL refreshes recordedAt while the model preserves the full snapshot."
+      ],
+      "summary": "No introduced SQL/inventory/fulfillment blocker identified in this independent source-static/mock review. All 75 narrow tests passed. No files were created or modified; A04-A08 dirty work was left intact. This scoped pass is not PostgreSQL correctness, concurrency proof or deployment approval."
+    },
+    {
+      "area": "Application, security and idempotency",
+      "passed": true,
+      "security_concerns": [],
+      "logic_errors": [],
+      "independent_test_runs": [
+        {"passed": 192, "failed": 0},
+        {"passed": 33, "failed": 0}
+      ],
+      "additional_probe": "Synthetic clock: context expires exactly at 24h; a newly recovered order receipt gets its own fresh 24h; receipt cannot substitute for context proof.",
+      "checks": [
+        "Single atomic RPC and no table-insert fallback; sanitized errors and receipt only after normalized success.",
+        "Private context possession before RPC; preflight before attempt persistence; no PII or capability in sessionStorage.",
+        "Explicit-only retries retain identity; paid committed replay skips payment; payment review blocks repayment.",
+        "Confirmation uses scoped receipt and minimal projection; existing development-payment restrictions preserved."
+      ],
+      "nonblocking_findings": [
+        "Receipt authorization on the deferred Mollie path is not a production-payment disable switch.",
+        "Model uses sorted categories and confirmed status; real contract uses positional ordering and paid."
+      ],
+      "summary": "Scoped local application/security/idempotency review passed with no introduced blockers found. PostgreSQL and real-browser integration remain unverified; this is not deployment approval."
+    }
+  ],
+  "documentation_followup": "Clarified all model/SQL divergences, cancellation timestamp semantics, SQL-unit artifact scope and newer-major review requirement. No runtime or migration code changed after review.",
+  "release_gates": [
+    "Actual PostgreSQL compilation, transaction rollback, privileges/RLS, MVCC and multi-session concurrency remain UNRUN.",
+    "Legacy wrappers and real provider/webhook behavior remain UNVERIFIED.",
+    "Real browser Set-Cookie, HttpOnly, sessionStorage and lost-response transport remain UNVERIFIED.",
+    "A04 and A09 migrations remain unapplied; no production payment or deployment approval."
+  ],
+  "parent_validation": {
+    "tests_passed": 530,
+    "tests_failed": 0,
+    "typecheck": "passed",
+    "lint": "passed; zero errors, two existing warnings",
+    "production_build": "passed",
+    "independently_rerun_by_reviewers": "Selected tests/probes only; full suite, typecheck, lint and build are parent execution evidence."
+  }
+}

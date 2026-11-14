@@ -1,0 +1,162 @@
+Assignment 07 — Visitor Website Foundation
+Status: COMPLETE for the authorized local frontend/mock scope. Independent acceptance review passed with no introduced security, logic or acceptance blockers. Not deployment approval.
+
+Repository: <LOCAL_WORKSPACE>/NOD
+Baseline HEAD: 78166fea69721b400a4b55a5fb0f4a00d3580911
+
+Implemented pages and journey
+
+/ now presents a neutral introduction, replaceable banner, upcoming event cards,
+About NOD and participation/account actions. Public configuration diagnostics
+and raw provider errors have been removed from this visitor surface.
+/events lists upcoming published events chronologically.
+/events/[slug] presents supported public fields, Amsterdam dates/times, images,
+location/description where available, ticket categories/prices and selection.
+/about describes NOD as a foam-dart event community without invented history.
+
+Shared Home / Events / About NOD / My account navigation, guest login/signup
+access, SDK-derived session display hints, mobile disclosure and footer link
+only to implemented destinations. Header display is not authorization and
+contains no user email or role data. Generic Auth links are suppressed on
+claim/login/signup routes so their existing opaque-return controls remain in
+charge. The mobile menu closes on navigation and Escape; Escape restores focus.
+
+The existing journey remains:
+Home -> Events -> Event details -> ticket selection -> /checkout?event=...&items=...
+No order is created by selection/navigation. Quantity controls are named and
+touch-friendly. Selection explicitly does not reserve places. Configured
+quantity/capacity is not advertised as authoritative remaining stock.
+
+Reusable pieces
+
+SiteHeader, SiteFooter, EventCard, EventList, EventImage, PageHeader and
+VisitorState provide the shell and public content/status views. Existing
+TicketSelector and CheckoutForm are reused. Route loading/error/not-found
+fallbacks are included. No new dependency, CMS or search infrastructure.
+
+Responsive/accessibility baseline
+
+Neutral temporary styling retains the existing Geist font setup. Shared
+containers, responsive grids/wrapping, meaningful headings/landmarks, a keyboard
+skip link, visible focus, 44px controls and improved control-border contrast
+were verified. Missing images and optional data have explicit fallbacks.
+This is a scoped baseline, not a complete WCAG/assistive-technology audit.
+
+Carlo asset inventory
+
+See docs/visitor-assets.txt and public/{branding,events,illustrations}/README.md.
+VISITOR_ASSETS in lib/visitor-content.ts maps the optional logo, homepage banner
+and event fallback. The two SVG placeholders are lightweight local files.
+Existing branding/starter assets were not deleted. Final palette, typography,
+logo variations and artwork remain Carlo's responsibility.
+
+Public data and privacy boundaries
+
+lib/public-events.ts uses the existing publishable Supabase client, explicit
+field projections and published/active/parent filters, with defensive mapping,
+chronological ordering and sanitized failures. No admin visitor lookup or RLS
+bypass was introduced. Sales-window/configured-quantity checks are presentation
+eligibility, not inventory reservation or atomic enforcement.
+
+Only public query-free image sources are serialized/rendered; credentials,
+query-token URLs and unsafe schemes are rejected. Remote images use no-referrer.
+The shared root adds no-referrer metadata; existing claim/Auth no-index/privacy
+metadata and explicit-confirmation-only lifecycle are preserved.
+
+Payment presentation
+
+Production checkout is unavailable, with a notice before personal-data entry
+and a disabled submission control. The handler also refuses direct submission
+without an explicitly permitted development simulation. The server permits
+that flag only when BOTH NODE_ENV and PAYMENT_PROVIDER equal development.
+Opt-in simulation is labelled development-only and states that no real payment
+is taken. A ref guard prevents duplicate handler dispatch.
+
+This is frontend presentation gating, NOT authorization of the existing
+simulation API. No payment provider/API, webhook, email or SQL logic was changed.
+
+Verification already executed
+
+npm test: 284 passed, 0 failed/cancelled/skipped.
+npm run typecheck: passed.
+npm run lint: 0 errors, 2 pre-existing internal-navigation warnings:
+  app/account/page.tsx:76; components/CheckoutForm.tsx:172.
+git diff --check and git diff --cached --check: passed.
+Final normal-configuration production build: PASSED (npm run build, exit 0).
+Fixture-configured build artifacts were replaced; no preview server was restarted.
+Independent acceptance review: PASSED (deleg_bbe00db8), with no introduced
+security concerns, logic errors or acceptance gaps. Reviewer independently
+reproduced 284 passing tests, TypeScript, lint and both diff checks, verified
+preserved-file hashes, and passed additional deterministic boundary probes.
+Structured findings: docs/assignment-07-independent-review.json.
+
+Production-mode browser evidence
+
+A production build ran only on loopback, with process-level synthetic provider
+configuration replacing hosted credentials and a loopback in-memory HTTP fixture
+service. No database server or additional installed infrastructure was used.
+The preview has been stopped. A final normal build replaced fixture artifacts.
+
+31 recorded browser cases passed, all with verified error/mutation hooks.
+The responsive matrix covered home/events/detail at 320, 375, 768 and 1280px.
+Additional checks covered empty/error/loading data, missing optional fields,
+long text at 320px, actual broken-image fallback, mobile menu/keyboard controls,
+selection navigation, disabled production checkout/direct submit, About and
+unauthenticated account routes, claim->login->signup opaque return navigation,
+and the keyboard skip link. No horizontal overflow was observed in tested
+viewports. The controlled missing image intentionally produced a resource 404;
+no uncaught application JavaScript errors were recorded by the installed hooks.
+
+The final fixture audit contained 45 requests, all GET; zero browser mutation
+attempts reached the guard. No accounts, events, orders, tickets, payments or
+emails were created. These are synthetic frontend checks, not hosted integration.
+
+Evidence outside Git:
+<LOCAL_WORKSPACE>/NOD-assignment07-evidence/visual-b2ad0724/
+  cases.json; final-fixture-state.json; verification-summary.json
+  home-desktop.png; home-mobile-375.png; events-tablet-768.png
+  event-detail-mobile-320.png; ticket-selection-mobile-320.png
+  checkout-production-unavailable-mobile.png; home-desktop-keyboard.png
+
+Preservation
+
+The 65-file pre-A07 preservation manifest was compared by SHA-256. Only the two
+explicitly approved checkout frontend files changed among those protected files;
+all other protected files were byte-identical. Existing dirty A04–06B source,
+tests and documentation remain in place. HEAD and staging have not been changed
+by A07. The participant-ownership migration remains unchanged and unapplied.
+No hosted records/schema, production configuration, commits, pushes or deployment
+were modified/performed. No Assignment 08 work was started.
+
+Known limitations and release blockers (not silently changed)
+
+- Actual hosted public RLS/data, Auth/signup, claim RPC authorization, SQL roles,
+  concurrency/rollback and account history integration remain unverified.
+  Public policies are supported by historical November 13 schema evidence only.
+- The proposed participant-ownership migration still needs separate review,
+  approved isolated integration testing and deployment planning. It was not run.
+- The existing development payment API checks provider configuration only, not
+  production mode or order ownership. A hidden/disabled UI does not secure it.
+- Existing checkout success performs a privileged order lookup from an order
+  UUID without ownership proof and can render purchaser data. That endpoint was
+  neither exercised nor redesigned; it remains a release-blocking privacy issue.
+- Inventory/draft operations are not atomic/idempotent. Free-ticket fulfillment
+  is not established. Manually supplied checkout quantities are not bounded
+  before holder-array allocation, despite the later API limit.
+- Legacy checkout/holder input label associations and account/success long-text
+  layout need a separate focused review. They were not broadly refactored here.
+- Consumed claim hashes still cannot distinguish every previously used link;
+  the accurate invalid-or-used message and unchanged SQL contract remain.
+- Selected Chromium viewport/keyboard checks are not cross-browser, screen-reader,
+  real Auth or full React scheduling/concurrency coverage.
+- Production Mollie and actual email delivery remain deliberately deferred.
+
+Recommended next assignment (proposal only)
+
+A narrowly approved checkout/privacy hardening assignment before enabling any
+payment or deploying the replacement: server-side simulation disable/ownership
+checks, authenticated success/receipt authorization and token-safe recovery,
+checkout input limits/label associations, and design review of idempotent drafts
+and atomic inventory. Keep Mollie production deferred. Final Carlo assets can
+then be integrated through the documented slots without rebuilding page layouts.
+Do not start this work or apply SQL without separate approval.

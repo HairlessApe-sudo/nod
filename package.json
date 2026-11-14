@@ -6,7 +6,10 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test": "node --test",
+    "typecheck": "tsc --noEmit --incremental false",
+    "test:local:check": "node scripts/run-local-ownership-tests.mjs --check"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.117.2",

@@ -39,3 +39,26 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# private backups, keys, database exports and local QA output
+/backups/
+/Backups/
+/test-results/
+/playwright-report/
+/dogfood-output/
+*.log
+*.dump
+*.dump.sql
+*.backup
+*.backup.sql
+*.tar
+*.tar.gz
+*.tgz
+*.zip
+*.age
+*.key
+*.p12
+*.pfx
+*.db
+*.sqlite
+*.sqlite3

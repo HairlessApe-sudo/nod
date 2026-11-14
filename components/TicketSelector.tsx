@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
+import { MAX_TICKETS_PER_TYPE, MAX_TICKETS_PER_ORDER, type CheckoutSelection } from "@/lib/checkout-selection";
 
 type TicketType = {
   id: string;
@@ -33,20 +34,32 @@ export default function TicketSelector({
     ticketTypeId: string,
     quantity: number
   ) {
-    setQuantities((current) => ({
-      ...current,
-      [ticketTypeId]: Math.max(0, quantity),
-    }));
+    setQuantities((current) => {
+      const ticket = ticketTypes.find((ticket) => ticket.id === ticketTypeId);
+      if (!ticket) return current;
+      const otherQuantity = ticketTypes.reduce(
+        (sum, ticket) => sum + (ticket.id === ticketTypeId ? 0 : current[ticket.id] ?? 0), 0
+      );
+      const maximum = Math.max(0, Math.min(
+        MAX_TICKETS_PER_TYPE,
+        ticket.quantity_available ?? MAX_TICKETS_PER_TYPE,
+        MAX_TICKETS_PER_ORDER - otherQuantity
+      ));
+      return { ...current, [ticketTypeId]: Math.max(0, Math.min(quantity, maximum)) };
+    });
   }
 
   const selectedItems = useMemo(
-    () =>
-      ticketTypes
-        .map((ticket) => ({
-          ticketTypeId: ticket.id,
-          quantity: quantities[ticket.id] ?? 0,
-        }))
-        .filter((item) => item.quantity > 0),
+    () => ticketTypes.reduce<CheckoutSelection[]>((items, ticket) => {
+      const remaining = MAX_TICKETS_PER_ORDER - items.reduce((sum, item) => sum + item.quantity, 0);
+      const quantity = Math.max(0, Math.min(
+        quantities[ticket.id] ?? 0,
+        ticket.quantity_available ?? MAX_TICKETS_PER_TYPE,
+        MAX_TICKETS_PER_TYPE,
+        remaining
+      ));
+      return quantity > 0 ? [...items, { ticketTypeId: ticket.id, quantity }] : items;
+    }, []),
     [ticketTypes, quantities]
   );
 
@@ -90,15 +103,18 @@ export default function TicketSelector({
 
   return (
     <div>
+      <p className="mb-6 leading-7 text-zinc-300">Selecting tickets does not reserve places. Availability is not guaranteed.</p>
+      <p className="mb-6 text-sm text-zinc-400">Maximum {MAX_TICKETS_PER_ORDER} tickets per order across all categories.</p>
       <div className="space-y-4">
         {ticketTypes.map((ticket) => {
           const quantity =
-            quantities[ticket.id] ?? 0;
+            selectedItems.find((item) => item.ticketTypeId === ticket.id)?.quantity ?? 0;
 
-          const maximum =
-            ticket.quantity_available === null
-              ? 20
-              : Math.min(ticket.quantity_available, 20);
+          const maximum = Math.max(0, Math.min(
+            ticket.quantity_available ?? MAX_TICKETS_PER_TYPE,
+            MAX_TICKETS_PER_TYPE,
+            quantity + MAX_TICKETS_PER_ORDER - totalQuantity
+          ));
 
           return (
             <div
@@ -106,7 +122,7 @@ export default function TicketSelector({
               className="rounded-2xl border border-white/10 bg-white/[0.03] p-6"
             >
               <div className="flex flex-col gap-6 sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex-1">
+                <div className="min-w-0 flex-1">
                   <h3 className="text-xl font-bold">
                     {ticket.name}
                   </h3>
@@ -117,18 +133,14 @@ export default function TicketSelector({
                     </p>
                   )}
 
-                  <div className="mt-3 flex flex-wrap gap-3 text-sm text-gray-500">
+                  <div className="mt-3 flex flex-wrap gap-3 text-sm text-zinc-400">
                     {ticket.catering_included && (
                       <span>
                         Catering included
                       </span>
                     )}
 
-                    {ticket.quantity_available !== null && (
-                      <span>
-                        {ticket.quantity_available} available
-                      </span>
-                    )}
+
                   </div>
 
                   <p className="mt-4 text-2xl font-bold">
@@ -148,13 +160,14 @@ export default function TicketSelector({
                         quantity - 1
                       )
                     }
+                    aria-label={`Decrease quantity for ${ticket.name}`}
                     disabled={quantity === 0}
-                    className="h-11 w-11 rounded-lg border border-white/20 text-xl disabled:opacity-30"
+                    className="h-11 w-11 rounded-lg border border-zinc-500 text-xl disabled:opacity-30"
                   >
                     −
                   </button>
 
-                  <span className="w-8 text-center text-lg font-semibold">
+                  <span aria-live="polite" aria-label={`Selected quantity for ${ticket.name}`} className="w-8 text-center text-lg font-semibold">
                     {quantity}
                   </span>
 
@@ -166,8 +179,9 @@ export default function TicketSelector({
                         quantity + 1
                       )
                     }
+                    aria-label={`Increase quantity for ${ticket.name}`}
                     disabled={quantity >= maximum}
-                    className="h-11 w-11 rounded-lg border border-white/20 text-xl disabled:opacity-30"
+                    className="h-11 w-11 rounded-lg border border-zinc-500 text-xl disabled:opacity-30"
                   >
                     +
                   </button>
@@ -179,7 +193,7 @@ export default function TicketSelector({
       </div>
 
       {totalQuantity > 0 && (
-        <div className="sticky bottom-4 mt-6 rounded-2xl border border-white/10 bg-zinc-900/95 p-5 shadow-2xl backdrop-blur">
+        <div className="sticky bottom-4 mt-6 rounded-2xl border border-white/10 bg-zinc-900 p-5">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <p className="text-sm text-gray-400">

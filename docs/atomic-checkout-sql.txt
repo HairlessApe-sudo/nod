@@ -1,0 +1,331 @@
+A09 — LOCAL-ONLY ATOMIC CHECKOUT / INVENTORY SQL PROPOSAL
+Date: 2026-11-14
+
+STATUS AND SCOPE
+This is an unapplied proposal, not a deployment or a claim of database correctness.
+PostgreSQL 17 compilation, runtime privileges, RLS, real concurrency, transaction
+rollback, migration replay, webhook compatibility and provider behavior are
+UNVERIFIED. No SQL/parser/DB/server/project/install/network/environment/record or
+Git-write operation is authorized by this work. The permitted verification is:
+  node --test tests/atomic-checkout-migration.test.mjs
+Static source-contract tests do NOT execute PostgreSQL or prove race freedom.
+
+The SQL-specific portion consists of these NEW files:
+  supabase/migrations/20261114140000_atomic_checkout_inventory.sql
+  tests/atomic-checkout-migration.test.mjs
+  docs/atomic-checkout-sql.txt
+Companion A09 validation files are tests/helpers/atomic-checkout-model.mjs,
+tests/atomic-checkout-model.test.mjs and docs/atomic-checkout-integration-plan.txt.
+Application integration and the complete assignment are described separately in
+docs/assignment-09-atomic-checkout.txt. No existing migration/provider code is
+changed by this SQL unit.
+The parent integration must replace non-atomic draft inserts with the RPC before
+any cutover. Do not deploy this SQL with the existing independent draft inserts:
+new orders require explicit inventory_event_id and inventory_state (no defaults).
+
+HISTORICAL BASIS / STOP CONDITIONS
+Read source is the schema-only historical capture:
+  ../NOD-audit-2026-11-13-assignment03/live-catalog.json
+It reports PostgreSQL 17.11 and complete pg_get_functiondef sources for both
+fulfillment RPCs, not merely the truncated display of a JSON line. It does not
+prove today's database shape, data or capacity meaning. The existing unapplied
+A04 proposal is 20261113141232_secure_participant_ownership.sql. It remains intact.
+A09 requires A04's service-only, invoker claim_ticket_for_user(uuid,text), trusted
+owner and empty search_path to exist on an explicitly approved isolated target.
+A04 is not silently executed or bypassed by A09. The version guard rejects majors
+below 17, but is NOT certification of PostgreSQL 18 or later: the approved test
+plan targets 17 and any newer major requires separate compatibility review.
+
+Approval gates BEFORE any future isolated execution:
+1. Obtain a separate explicit authorization naming the isolated PostgreSQL 17
+   target and synthetic fixture scope. Never point this at hosted/live NOD.
+2. Trusted postgres owns every new/moved function and the non-exposed private
+   schema. Review effective inherited privileges and Supabase exposed schemas.
+   Browser write-policy drift or disabled RLS stops this proposal. Existing
+   browser SELECT/RLS grants are neither relaxed nor recreated.
+3. Quiesce ALL writers: old drafts, payment callbacks, admin tooling, imports,
+   status/refund/cancellation edits, ticket type/event capacity edits, email
+   workers and any direct table writes. Audit dependencies on both historical
+   function OIDs before moving them; no caller may retain an alternate route to
+   a private legacy function. Browser policies must not authorize these writes.
+4. Independently attest that events.capacity is the shared event TOTAL, and
+   ticket_types.quantity_available is each category TOTAL, NULL unbounded, NOT
+   remaining stock. Do not decrement, reset or reconstruct totals in A09.
+5. Independently reconcile every legacy order: at least one item, exactly one
+   event, unique order/type pairs, correct item/order/holder relationships,
+   holder quantities, ticket event/type/order relationships, payment ownership,
+   positive generated order numbers within int4, paid/refunded commitments and
+   category/event capacity. Inventory-state backfill intentionally treats ALL
+   paid/refunded legacy quantities as committed and pending/other legacy orders
+   as released, including unexpired old pending orders. Notify operators that
+   old pending checkout has no guaranteed hold. Reconcile existing tickets on
+   non-paid/non-refunded orders before proceeding. Missing holders, multi-event
+   orders or inconsistent data cause abort; A09 never deletes or repairs them.
+6. Review enum labels against the target. The migration explicitly requires
+   order pending/paid/refunded, event published and payment paid. Cancellation
+   uses no new order enum: it retains pending, records a durable cancellation
+   reason and releases only its own pending reservation. Other order statuses
+   are not interpreted as permission to fulfill.
+7. Verify order_number's real identity/default generator. The historical export
+   omits identity information. Missing generator aborts; no MAX+1, sequence reset
+   or new order-number allocator is invented here.
+8. Source fingerprints normalize CR only. Historical base md5 is
+   7956d89b93df5da9daa7f7160ddc4581; email md5 is
+   a048543b7248d6f812b20c004e2945da. They are shape/drift guards, NOT security MACs.
+   A different pg_get_functiondef rendering/search_path or changed source must
+   stop for review; never automatically update/bypass the fingerprints.
+9. Only after independent evidence supports these statements, the operator may
+   set these transaction-scoped attestations on the approved isolated target:
+     nod.checkout_capacity_semantics = 'quantity_available_is_total'
+     nod.checkout_legacy_reconciled = 'attested'
+     nod.checkout_writers_quiesced = 'attested'
+   These are human migration approvals, not RPC authorization or client secrets.
+
+TRANSACTION / RPC CONTRACT
+public.create_checkout_draft(
+  p_scope_hash text, p_key_hash text, p_payload_hash text, p_request jsonb,
+  p_reservation_seconds integer DEFAULT 900
+  -- HTTP configuration and SQL both permit 60..1800 seconds; initial 15 minutes.
+) RETURNS jsonb
+
+Request is a normalized object with exactly these fields (all required):
+  eventId: canonical UUID string, case-insensitive accepted
+  customerEmail: nonempty valid email string, <=254
+  customerPhone: string <=32, empty allowed
+  items: [{ticketTypeId: UUID string, quantity: integer 1..20}]
+  holders: [{firstName, lastName, email, phone, dietaryRequirements, isPurchaser}]
+Names are nonempty strings <=128 each; holder email <=254 (empty allowed), phone
+<=32, dietaryRequirements <=1000 (empty allowed); isPurchaser is boolean. Unknown
+fields, wrong types, missing fields, null PII, controls, duplicate category UUIDs
+(including case variants), empty/oversize selections, >20 total or holder-count
+mismatch are rejected SQL-side. Names/contacts are trimmed and email lowercased.
+Holders are assigned sequentially to each input item in input item order; no
+client order_item_id, order_id, price, stock, amount, status or ownership is used.
+Empty optional holder contacts become NULL in the historical nullable columns;
+empty dietary details retain the historical 'No restrictions' default wording.
+SQL bounds canonical JSONB serialization to 131072 bytes. Because jsonb discards
+raw whitespace/duplicate-key history, SQL CANNOT prove an original raw HTTP body
+byte bound from this signature. The HTTP layer MUST independently bound the raw
+body to 128 KiB before parsing, reject malformed JSON and normalize all fields.
+This is an unavoidable boundary limitation, not permission to skip SQL checks.
+
+Hashes must be lowercase 64-hex server HMACs, context scoped to server-established
+HTTP-only checkout context. Scope/key/payload hashes are NOT client authority.
+The SQL contains no HMAC secret and does not recompute a server MAC. A trusted
+service caller supplies the canonical payload hash. Browser-supplied digests,
+order IDs or a user-settable SQL setting must never establish authority. Verify
+ownership at the HTTP boundary before service-only cancel/payment RPC calls.
+
+Success shape:
+  {success:true, orderId:UUID-string, orderNumber:int4, subtotalCents:int4,
+   totalCents:int4, status:existing-order-status-text,
+   reservationState:'active'|'expired'|'committed'|'released'|'payment_review',
+   reservationExpiresAt:ISO-timestamp-or-null-for-legacy, replayed:boolean}
+New drafts always have a non-null reservationExpiresAt. Legacy backfilled orders
+can retain a NULL historical expires_at; this proposal never rewrites prior
+expirations. A successful new draft cannot return an out-of-range order number:
+response validation aborts the entire transaction, including all inserts.
+
+Errors expose only generic messages, never PII or capabilities:
+  NOD90 malformed request / invalid payment / unsupported transaction isolation
+  NOD91 unavailable category/event/stock/total, or non-cancellable order
+  NOD92 same scoped key but different payload digest
+  NOD93 same scoped key after its 24-hour retry window
+Other PostgreSQL operational errors (deadlock, serialization, resource failure,
+constraint or historical legacy error) must be sanitized by the HTTP layer.
+No exception handler swallows a failed statement. No function commits or catches
+legacy failure. Sequence gaps can survive transaction rollback and are normal.
+
+IDEMPOTENCY AND RETENTION
+The only new entity is private draft_keys: scope_hash, key_hash, payload_hash,
+order_id FK, created_at, retry_until and UNIQUE(scope_hash,key_hash). It stores no
+request body, contact data, raw idempotency key, raw token or capability secret.
+An advisory transaction lock over hashtextextended(scope_hash||key_hash,0)
+serializes contenders; fixed-width inputs avoid concatenation ambiguity and a
+hash collision can only over-serialize. The UNIQUE pair remains authoritative.
+Identical within-window retries lock the original order in inventory lock order,
+return its CURRENT state, and never reserve/reprice/reissue or insert a new draft.
+Payload conflicts return NOD92 even if the old key is expired. Retry expiry is
+checked before and after waiting for locks. The original retry window never
+slides. After 24 hours the key is a permanent tombstone returning NOD93.
+There is deliberately no purge worker, cascade deletion or TTL cleanup here.
+Any future purge requires a separately reviewed policy strictly beyond HTTP
+context TTL plus retention and must address an old context/key becoming reusable.
+
+INVENTORY / LOCK DISCIPLINE
+RPCs require READ COMMITTED. Repeatable-read/serializable transactions are
+rejected: an unchanged locked event row cannot itself refresh a stale snapshot.
+Draft: scoped-key advisory lock, event FOR UPDATE, ALL event categories sorted
+UUID FOR UPDATE, then fresh clock_timestamp; inserts follow in one transaction.
+Replay/fulfillment/cancel: initial order lookup is an unlocked event hint only;
+lock event, all event categories sorted UUID, then order FOR UPDATE; revalidate
+its event/item relationships; only then use wall-clock time. A fulfillment also
+serializes the global provider payment ID before any legacy upsert. All future
+capacity/category/order writers must obey the same lock protocol; direct trusted
+writes outside it invalidate the proposal's concurrency argument. No background
+worker can repair or be required for the acceptance decision.
+
+Count only SUM(order_items.quantity) joined to orders:
+  inventory_state='committed', regardless of order refund status; OR
+  inventory_state='reserved' AND expires_at > wall-clock acquisition time.
+Never count both tickets and order_items. Expired pending holds are automatically
+excluded at read time even if no cleanup worker runs. A late order excludes its
+own hold from reacquisition counts. Event total and category totals are separate
+bounds; NULL category/event total means unbounded. Negative stock, closed/inactive
+categories, non-published/started events and invalid/nonfinite sales windows are
+rejected for new drafts. Sales end is exclusive. Prices come from locked DB rows
+and bigint intermediate totals must fit int4. Existing free-price categories can
+produce a zero-total draft, but historical payment fulfillment requires positive
+amount; a future explicitly designed free-order flow is NOT implemented here.
+
+The migration adds inventory_event_id, constrained inventory_state, inventory_review,
+unique(order_id,ticket_type_id), composite item/order uniqueness and holder FK,
+and indexes for counting, expiry, payment lookup and private key retention.
+It never decrements quantity_available or restores stock on refund. A future
+refund restocking policy is a separate explicit business/operator operation.
+
+PAYMENT / LEGACY COMPATIBILITY
+Both public RPC signatures and the historical TABLE shape are preserved:
+  fulfill_paid_order(uuid,text,text,text,integer,integer,integer,jsonb,timestamptz,jsonb)
+  fulfill_paid_order_with_email(uuid,text,text,text,integer,integer,integer,jsonb,
+                               timestamptz,jsonb,text,integer)
+TABLE(ticket_id uuid,ticket_number bigint,event_id uuid,holder_id uuid,
+      holder_email text,dietary_requirements text,status public.ticket_status,
+      order_holder_id uuid,newly_created boolean,claim_token_expires_at timestamptz)
+Input parameter names/order remain the historical catalog contract. Legacy bodies
+are moved and renamed to private legacy_fulfill_paid_order and
+legacy_fulfill_paid_order_with_email; their old service and browser EXECUTE is
+revoked, along with private schema usage/table privileges. Only trusted postgres
+owner code can invoke them. New public functions are service-only definers with
+empty search_path and fixed fully qualified object names, no dynamic SQL.
+
+Call graph:
+  public email wrapper -> shared inventory/payment gate
+    -> private legacy email (may create encrypted batch)
+      -> NEW public base wrapper -> gate -> private legacy base -> committed
+    -> legacy outbox validation -> committed
+  public base wrapper -> gate -> private legacy base -> committed
+There is no call from legacy base back to public email/base. Gate runs BEFORE
+legacy email can create any batch/outbox. Nested order/category/event locks are
+reentrant. Review stops before any legacy call. Legacy failure rolls back all
+new fulfillment state, payments, tickets, people, batch and outbox in that call.
+
+The gate checks trusted provider, amount, fees, provider-payment ownership and
+existing Mollie order linkage BEFORE recording a review. A globally conflicting
+provider payment ID or a different successful payment for the order fails safely;
+it is never reassigned to the new order. Existing paid/committed retries do not
+reallocate. Refunded/committed retries never restock or create new tickets; the
+wrapper can return existing tickets unchanged when payment validation permits.
+An already-refunded payment row is rejected rather than changed back to paid.
+The normative model instead returns fulfilled for that duplicate; it proves
+neither the SQL callback outcome nor exact application/SQL equivalence. It also
+uses confirmed status and sorted category allocations, unlike the paid status
+and positional input ordering of the actual draft contract.
+An unexpected external status edit on
+an already-committed order fails closed without downgrading its counted inventory
+to review/released. Such inconsistent external edits require operator review.
+Legacy pending expiry does NOT permanently deny accepted late payment: expired
+or released orders can reacquire only if authoritative capacity fits under locks.
+An own active reservation can commit without being charged against capacity twice.
+A cancelled pending order (released plus cancellation reason) cannot silently
+fulfill on a late callback. Non-fulfillable status/cancellation or insufficient
+late capacity records accepted payment in payments with a safe conflict check,
+sets order status paid and inventory_state payment_review, and records only
+minimal provider/amount/reason/recordedAt/paidAt inventory_review. No claim token,
+claim payload, email capability or encrypted payload is stored in inventory_review.
+The payment row owns its provider payment ID; review does not need to repeat it.
+
+A review returns ZERO TABLE ROWS WITHOUT RAISING. That allows the payment/review
+transaction to COMMIT. Existing webhook integration must detect zero fulfilled
+tickets, respond 500/retry and never say paid-confirmed. This behavior is a SQL
+compatibility design only, not a claim that current Mollie TypeScript has been
+modified/tested. Repeated matching callbacks remain review-latched with no new
+payment/outbox/ticket and no auto-reacquisition even if capacity later frees up.
+Different payment/order collisions remain errors, not a way to clear review.
+A future service-only human review workflow must verify provider facts, resolve
+inventory/refund choices under the same locks, preserve audit history, and make
+any transition explicit. It is intentionally NOT supplied as an unsafe generic
+"clear review" RPC. Operator alerts, retry saturation alarms, review UI, refund
+policy, monitoring and provider-specific lifecycle acceptance remain mandatory
+future integration work. A webhook 500 alone is not an operational review queue.
+
+public.cancel_checkout_draft(uuid) is service-only, locks in the same order and
+releases only pending reserved/released orders without successful paid rows.
+Paid/refunded/committed/payment_review orders cannot be cancelled through it.
+A cancel retains pending status, leaves expires_at intact, durably marks cancelled
+and returns the normal current-state object. Only the HTTP owner may authorize it.
+
+ISOLATED ACCEPTANCE MATRIX — NOT EXECUTED
+After separate approval, compile on PostgreSQL 17 with historical schema + A04,
+then run real-role/RLS and multi-session tests with synthetic fixtures only:
+- Missing/wrong attestations, wrong owner/version, enum/source/default drift,
+  inherited browser execution, disabled RLS, new write policies, missing A04:
+  abort transaction, no partial columns/schema/function moves.
+- Malformed/null/scalar root/items/holders, unknown fields, long/control contacts,
+  invalid emails/UUIDs/quantity types, case-duplicate IDs, >20, holder mismatch,
+  inflated client prices, overflow: NOD90/NOD91, zero draft/item/holder/key writes.
+- Same key/same digest concurrent -> one draft, one tombstone, same original ID;
+  different digest -> NOD92; different scope independent; wall-clock 24h boundary
+  including lock wait -> NOD93; cancellation/payment state visible on replay.
+- Two categories at one shared last event seat; same last category seat; NULL
+  totals; held vs expired quantities; paid/refunded totals; zero stock; historical
+  released pending; sales boundary crossed while waiting for locks. At most one
+  contender wins, no negative/oversold totals, no tickets/items double count.
+- Repeatable read/serializable fail explicitly; real READ COMMITTED sessions
+  prove post-lock visibility; deadlock retry does not create additional drafts.
+- Both RPC variants, direct base and email nested base: active hold commit,
+  expired late reacquire, insufficient late capacity durable review + zero rows,
+  same callback repeat, paid/committed retry, refunded/committed retry, cancelled
+  late callback, payment ID order/provider collision, different paid ID for order,
+  wrong Mollie link before review writes, failed legacy claims/outbox rollback.
+- Review creates NO people/tickets/email batch/outbox. It persists payment/paid
+  status despite zero rows. Repeating it changes neither inventory nor outbox.
+  Inject legacy failures AFTER each state-changing phase to prove whole-call
+  rollback. Compare original claim hashes/outbox uniqueness on retries.
+- Browser/service direct private schema/table/function access denied; service
+  public RPC allowed; original browser reads/policies and A04 ownership remain.
+- Actual application webhook: accepted unallocated payment returns 500 and
+  sanitizes errors; no silent confirmation; alerts/review reconciliation works.
+- Independently inspect renamed-function dependencies and prepared plan behavior;
+  new sessions and old plan invalidation must not bypass the wrappers.
+
+LIFECYCLE / ROLLBACK
+Pre-COMMIT failure: the explicit migration transaction rolls back DDL/backfill,
+indexes, ACLs and moves together. No cleanup SQL is needed beyond ending the
+failed migration transaction. Do not retry with weaker preconditions.
+Runtime RPC failure: all draft or fulfillment effects in that transaction roll
+back. External provider acceptance is not rolled back; fetch authoritative
+payment state on retry. Review is intentionally a successful zero-row commit,
+not a runtime error to undo. Sequence allocations may leave gaps.
+
+Post-COMMIT safe operational rollback is FEATURE DISABLE + WRITER QUIESCE, NOT a
+blind down migration. Keep wrapper gates, inventory columns, payment facts,
+review states and tombstones until every active hold/retry context and accepted
+payment is reconciled. Do not re-enable the old non-atomic draft writer. Do not
+restart workers/providers against the wrong schema/application version. Retain
+A04 ownership protections regardless of A09 feature disable.
+
+If an independently approved ISOLATED test must be structurally reversed:
+1. Stop every caller/worker, drain transactions and capture schema/ACL/dependency
+   evidence plus inventory/payment/review/tombstone facts for comparison.
+2. Prove no relevant reservation, retry context, pending provider callback or
+   review requires A09 invariants. Otherwise retain schema and fix forward.
+3. In one separately reviewed transaction, revoke public wrapper EXECUTE; remove
+   the four NEW public entrypoints and private helpers only after dependency
+   inspection. Never use DROP ... CASCADE to hide unexpected dependencies.
+4. Rename private legacy_fulfill_paid_order and legacy_fulfill_paid_order_with_email
+   back to their historical names, then SET SCHEMA public. The email body already
+   refers to public.fulfill_paid_order. Restore historical service-only EXECUTE,
+   empty search_path and trusted owner; never restore PUBLIC/browser execution.
+5. Only if no new lifecycle state/data must survive, explicitly drop NEW indexes,
+   holder composite FK, item unique constraints and three inventory columns,
+   then private tombstone table/schema. Existing historical tables/rows, users,
+   payments, tickets, claims and A04 protections must not be deleted/reset.
+   This destructive step is NOT safe for a used environment; normally retain the
+   tombstones/review columns and write a compatibility migration instead.
+6. Re-run role/RLS/dependency and legacy behavior verification before any writer
+   resumes. Any ambiguity means stop and fix forward. Hosted/live rollback is
+   not authorized or supplied by this proposal.
+
+No background cleanup dependency, automated purge, refund stock restoration,
+provider implementation change or production execution is part of this work.

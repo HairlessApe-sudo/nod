@@ -1,8 +1,9 @@
 import Link from "next/link";
+import { isUuid } from "@/lib/checkout-selection";
 
 type PageProps = {
   searchParams: Promise<{
-    order?: string;
+    order?: string | string[];
   }>;
 };
 
@@ -23,13 +24,13 @@ export default async function CheckoutReturnPage({
         </h1>
 
         <p className="mt-4 text-lg text-gray-400">
-          We're confirming your payment.
+          We&apos;re confirming your payment.
         </p>
 
-        {params.order && (
-          <p className="mt-4 text-sm text-gray-500">
-            Order reference: {params.order}
-          </p>
+        {isUuid(params.order) && (
+          <Link href={`/checkout/success?order=${encodeURIComponent(params.order)}`} prefetch={false} className="visitor-button mt-6">
+            View order confirmation
+          </Link>
         )}
 
         <p className="mx-auto mt-8 max-w-lg text-gray-400">

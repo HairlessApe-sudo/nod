@@ -306,6 +306,11 @@ async function processBatch(batch: EmailBatch): Promise<boolean> {
 
 async function handleRequest(request: NextRequest) {
   try {
+    // Prevent an existing scheduler from sending email during visitor validation.
+    if (process.env.NODE_ENV === "production") return NextResponse.json(
+      { error: "Email processing is unavailable during deployment validation." },
+      { status: 503, headers: { "Cache-Control": "no-store" } }
+    );
     if (!isAuthorized(request)) {
       return NextResponse.json(
         { error: "Unauthorized." },

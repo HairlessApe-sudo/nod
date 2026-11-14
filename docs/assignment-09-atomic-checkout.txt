@@ -1,0 +1,238 @@
+ASSIGNMENT 09 — ATOMIC CHECKOUT, INVENTORY AND IDEMPOTENCY
+Local implementation and unapplied SQL proposal — 2026-11-14
+
+STATUS
+Application/mock/static implementation is locally validated and both independent
+SQL/inventory and application/security reviews passed without introduced blockers.
+See docs/assignment-09-independent-review.json. No PostgreSQL execution,
+concurrency proof or deployment is
+claimed. The draft API requires the proposed RPC and fails closed without it.
+The existing operational website has not been deployed over or modified remotely.
+
+PRIMARY ARTIFACTS
+  supabase/migrations/20261114140000_atomic_checkout_inventory.sql
+  docs/atomic-checkout-sql.txt
+  docs/atomic-checkout-integration-plan.txt
+  lib/checkout-context.ts
+  lib/checkout-draft-contract.ts
+  lib/checkout-attempt.ts
+  app/api/orders/context/route.ts
+  app/api/orders/draft/route.ts
+  components/CheckoutForm.tsx
+  app/checkout/success/page.tsx
+
+EXISTING MODEL AND TRANSACTION BOUNDARIES
+Historical schema evidence is the November 13 schema-only live-catalog.json in
+../NOD-audit-2026-11-13-assignment03, not a fresh hosted inspection or record audit.
+Events have shared nullable capacity. Ticket types reference an event and have
+active/sales-window flags, integer prices and nullable quantity_available.
+Orders hold status, totals and expiry; only pending/paid enum labels are directly
+evidenced locally. Full enum definitions are absent from the historical capture;
+refunded is a proposed lifecycle requiring the migration's explicit enum gate.
+order_items reference
+orders and ticket types; order_holders reference an order and item. Tickets link
+order, item, holder, category and event. Existing unique indexes and atomic
+fulfillment supply ticket/claim/outbox idempotency, subject to future runtime tests.
+Orders.customer_id references people, not Auth users; mutable profile pointers,
+email addresses and order UUIDs are NOT checkout authorization.
+
+A08 drafts performed separate order/item/holder writes. A09 removes that path:
+one service-only SQL RPC owns validation, authoritative prices, stock checks,
+reservation, order/items/holder writes and durable idempotency in one transaction.
+Failure propagates; no application cleanup or non-atomic fallback is used.
+Existing fulfillment public signatures are preserved by proposed gated wrappers;
+the historical bodies are retained privately, not rewritten. Email/outbox creation
+is gated before legacy work and shares its transaction. Real Mollie application
+code, development-payment guards and ticket-claim contracts are unchanged in A09.
+
+INVENTORY SEMANTICS
+Proposed meaning requires explicit operator attestation before future migration:
+  events.capacity: total shared admission capacity, NULL unbounded.
+  ticket_types.quantity_available: category TOTAL, NULL unbounded, not remaining.
+Do not apply until that meaning and legacy allocations have been reconciled.
+
+Counted allocation = committed quantities + reserved quantities with expires_at
+strictly greater than a fresh server time. Count order_items.quantity, not tickets
+plus items. Available inventory is each capacity minus that counted allocation;
+a multi-category purchase must fit both category limits and the shared event cap.
+
+Lifecycle:
+  Pending/reserved and unexpired: temporarily consumes inventory, no tickets.
+  Pending/reserved at or after expiry: consumes no inventory; replay is expired.
+  Paid/committed: confirmed sale, permanently counted until a separate reviewed
+    business operation explicitly changes allocation; duplicate fulfillment adds
+    no inventory commitment.
+  Cancelled pending: reservation released, durable cancellation marker retained.
+    Existing order enum is not expanded; the SQL cancel RPC retains pending status.
+  Failed payment: no tickets; a pending reservation may remain until expiry.
+    Future provider lifecycle mapping must use the documented service contracts.
+  Refunded/committed: remains counted. Refund does NOT automatically restock.
+  Paid/payment_review: payment is recorded, no tickets/people/outbox created,
+    no stock commitment, no ordinary confirmation and no instruction to pay again.
+
+RESERVATION AND LOCKING
+Initial default: 900 seconds (15 minutes). CHECKOUT_RESERVATION_SECONDS accepts
+canonical integer strings 60..1800; invalid configuration fails before RPC work.
+SQL enforces the same range. No configuration or credential files were changed.
+Event then all event categories sorted by UUID then existing order is the shared
+lock discipline. Draft keys additionally take a transaction-scoped advisory lock.
+Only READ COMMITTED is supported by the proposed functions; unsupported snapshot
+isolation fails closed. Post-lock wall-clock reads prevent stale request-start
+expiry decisions. Correctness does not require a cleanup worker: expired holds
+are excluded by the authoritative count predicate. Optional future cleanup must
+not delete idempotency tombstones or become necessary for inventory correctness.
+All trusted future capacity/order writers must follow this protocol. Direct
+privileged writes or old writers outside it invalidate the concurrency argument.
+
+PAYMENT AND FULFILLMENT
+Before expiry, a verified successful payment commits its existing hold without
+double-counting. At/after expiry, it must reacquire authoritative capacity while
+holding the same locks. Reacquisition deliberately concerns capacity, not a new
+public sale; draft publication/sales validation is not rerun as a fresh purchase.
+If unavailable or explicitly cancelled/non-fulfillable, SQL durably records the
+accepted payment and payment_review, returning zero fulfillment rows without an
+exception so PostgreSQL can commit that recoverable state. Matching retries are
+review-latched; a later free seat does not silently auto-clear review.
+
+Duplicate matching committed notifications reuse existing legacy fulfillment.
+Provider payment ownership, amount/provider consistency and existing order
+linkage are checked before recording review. Conflicting payment identities are
+not reassigned; refunded payment rows are not changed back to paid. Existing
+inconsistent privileged status edits require operator reconciliation.
+
+Future payment work, NOT performed here: actual provider/webhook acceptance,
+review detection and alerts, retry saturation, operator reconciliation UI,
+explicit refund/restocking policy, provider anomaly recovery, free-order flow,
+and full outbox compatibility verification. A webhook HTTP 500 is not itself a
+review queue. Accepted external payment cannot be rolled back by a SQL error;
+future integration must retain authoritative provider evidence and recovery.
+No real or simulated payment operation or email delivery was triggered.
+
+Historical compatibility audit also identified deferred pre-existing provider
+risks: payment creation lacks provider idempotency and checks binding errors but
+not affected-row count; an independent nonpaid callback upsert can race a paid
+transaction; unknown refund/chargeback status mapping is not established. A
+concurrent callback can bring stale nonempty claims after another callback has
+fulfilled; the retained legacy validator rejects that invocation and a fresh
+provider retry must rebuild the missing-ticket claims. Thus duplicate stock
+commitment is prevented by the proposal, but immediate success of every stale
+legacy invocation is NOT claimed. Preserve existing claim hashes on retries.
+The unused legacy direct-insert helpers in lib/orders.ts/lib/tickets.ts must not
+be reactivated as inventory bypasses. Refund/void handling must coordinate ticket
+eligibility and claim-capability revocation; A04 itself does not check ticket
+status. These require separate approved payment/refund work before launch.
+
+IDEMPOTENCY AND PRIVATE CONTEXT
+A same-origin context preflight sets a unique server-selected signed HttpOnly
+cookie before any draft is submitted. Its public context UUID and a random attempt
+UUID are the only persisted sessionStorage data, per event. No purchaser/holder
+payload, receipt, scope secret or claim token is stored there. Browser storage
+failure stops submission; there is no weak fallback identity.
+
+Server HKDF-separated HMACs bind private scope, key and normalized payload. SQL
+stores only private digests, original order FK and retry timestamps in one new
+private table; browsers and the service role cannot read that table directly.
+Only the service-authorized definer RPC may operate it. An advisory transaction
+lock and unique(scope_hash,key_hash) serialize same-key contenders.
+
+Same scope/key/body returns the original order's CURRENT sanitized state, without
+repricing, extending expiry or reserving again. Changed body conflicts. UUID case
+and bounded contact normalization are canonicalized; category and holder order
+remain meaningful because allocation is positional. Unknown caller prices,
+stock/status/order references and digest substitutes cannot establish authority.
+Different contexts cannot recover each other's order. Retries expire 24 hours
+from original creation, never slide, and permanent tombstones prevent unsafe key
+recycling. No automatic purge is installed; any retention deletion policy needs
+separate privacy/safety review. Closed or copied tabs/storage loss may lose the
+attempt; account/support recovery is not replaced by UUID-only lookup.
+
+RECEIPT RECOVERY AND CLIENT SAFETY
+If the atomic draft commits but its HTTP response is lost, an explicit retry with
+the same private context, key and normalized body recovers the same order and
+issues a fresh order-scoped A08 HttpOnly receipt. Receipt lifetime remains 24h.
+Public context ID/key alone, another context or a receipt for another order cannot
+recover access. Context expiry/root-key rotation fail closed; manual legitimate
+recovery after that remains future work. Cookies are not placed in response JSON,
+URLs, sessionStorage, diagnostics or analytics.
+
+No checkout mutation runs merely because a page mounts or refreshes. Uncertain
+responses, conflicts and payload edits retain identity, not a fresh hidden key.
+Paid/committed replay skips another payment; review never pays again. Only a
+server-confirmed unpaid expired/released attempt offers a separate explicit,
+history-acknowledged reset. This does not cancel an external in-flight payment;
+production payment uncertainty and late callbacks remain future acceptance work.
+Authorized confirmation now distinguishes payment_review from fulfilled sales,
+selects a minimal paid EUR summary and discloses no participant/provider/claim
+information. Existing receipt authorization still precedes private order lookup.
+
+MIGRATION SAFETY
+The SQL is a guarded explicit transaction with new constraints/indexes, immutable
+private key retention, service-only public entrypoints, private helper ACLs and
+empty definer search paths. Browser RLS policies are not relaxed or replaced.
+Preconditions stop on missing A04, untrusted owner, browser bypass/inherited
+privileges, disabled RLS/write-policy drift, source/enum/order-number drift,
+unattested capacity semantics, active writers and inconsistent legacy allocation.
+Legacy orphan tickets must be reconciled, not silently ignored or deleted.
+Paid/refunded legacy order quantities backfill as committed; other legacy orders
+backfill released, including unexpired pending orders. Operators must approve
+that cutover behavior and quiesce every writer. No data repair is automated.
+
+Pre-commit migration failure rolls back its DDL/backfill/ACL/function moves.
+After use, rollback is feature disable plus writer quiescence and reconciliation,
+not blindly dropping columns/tombstones or reviving non-atomic draft writers.
+The detailed SQL document covers structural isolated rollback/dependency review.
+A04 ownership protections are never removed. Neither migration was applied.
+
+LOCAL VERIFICATION
+Current combined run: 530 tests passed, zero failures/cancellations/skips.
+TypeScript passed. ESLint passed with zero errors and the two existing internal
+window.location navigation warnings (account page and CheckoutForm).
+Production build passed (Next.js 16.3.8).
+Final test/typecheck/lint/build logs and machine-readable exits are stored outside Git:
+<LOCAL_WORKSPACE>/NOD-assignment09-evidence/
+An earlier combined test/typecheck/lint run is also preserved at:
+<LOCAL_AGENT_CACHE>/terminal-output/out-1794661683-2034-d5b0.log
+
+New coverage includes actual route/component execution with synthetic crypto and
+mocked DB/provider seams, static migration assertions and a separately labelled
+in-memory normative lifecycle model. Model races serialize an in-memory queue;
+they do NOT exercise PostgreSQL MVCC, locks, rollback, permissions or actual
+cookies. Existing A08 direct-insert tests were adapted to the single-RPC contract;
+mocked catalog refusal tests prove HTTP mapping, not SQL catalog validation.
+
+Preservation comparison: 131 pre-existing files fingerprinted; only the six
+planned checkout implementation/test files changed. No unexpected protected
+changes. Staged patch is unchanged using the original capture command
+'git diff --cached --binary', not raw index metadata. A04 SQL, claims/Auth,
+Mollie create/webhook implementation, development guards and A07 visitor files
+outside checkout remain unchanged. No stage/commit/push/deploy was performed.
+
+INDEPENDENT REVIEW
+Both scoped independent reviews passed with no introduced security/logic blockers.
+SQL reviewer independently ran 75 static/model tests and checked historical
+fingerprints/signatures. Application reviewer ran selected suites of 192 and 33
+tests plus a synthetic-clock context/receipt separation probe. These are selected
+runs, not additional distinct tests to add to the aggregate 530 count.
+Nonblocking findings were documented: model/SQL refund callback, status and
+ordering differences; repeated-cancel timestamp refresh; SQL-unit file scope;
+version guard is not certification of newer PostgreSQL majors. The deferred
+Mollie receipt guard is not a production-payment disable switch. No runtime or
+migration source changed after review. Review limits and release gates remain
+explicit in docs/assignment-09-independent-review.json.
+
+DEFERRED INTEGRATION AND LAUNCH BLOCKERS
+See docs/atomic-checkout-integration-plan.txt: every PostgreSQL case is UNRUN.
+Required future evidence includes real-role/RLS denial, full migration compilation,
+legacy/source/identity compatibility, actual multi-session last-ticket and
+same-key races, fresh post-lock snapshots, exact expiry/payment ordering,
+constraint/trigger fault injection and whole-transaction rollback, both fulfillment
+wrappers and outbox consistency, tombstone retention and HTTPS/browser receipts.
+An explicitly approved already-provided isolated hosted target is required.
+No new project, local database, Docker or infrastructure was started/created.
+
+Local application/static acceptance is not public-launch approval. Remaining
+blockers are unapplied A04/A09 migrations, unreconciled live capacity/legacy data,
+unexecuted PostgreSQL/Auth/receipt integration, deferred production payment and
+review operations, email delivery verification and the existing product/branding
+launch approvals. Until the RPC is approved and deployed, draft creation against
+the current hosted schema is deliberately unavailable rather than non-atomic.

@@ -1,0 +1,241 @@
+NOD — Assignment 04: Secure Participant Ownership
+Date: November 13, 2026
+Repository: <LOCAL_WORKSPACE>/NOD
+Base commit: 78166fea69721b400a4b55a5fb0f4a00d3580911
+Status: LOCAL implementation and verification only. Migration NOT applied.
+Historical Assignment 04 snapshot. Assignment 05 supersedes its cloud-test
+suggestion and verification counts: continue with static/mocked development,
+no separate cloud database, future local testing only after approval. See
+assignment-05-ownership-validation.txt and local-ownership-integration-testing.txt.
+
+1. Root cause and intended authorization model
+
+The captured hosted metadata confirms authenticated users have table-wide UPDATE
+on profiles, including person_id. Self-row RLS checks profiles.id = auth.uid(),
+not whether a participant assignment is authorized. The existing invoker RPC
+link_my_profile_to_person(uuid) writes the caller's chosen UUID without requiring
+a claim. People/ticket SELECT policies then trust profiles.person_id. A unique
+person/profile index stops duplicate linkage, not adoption of an unlinked person.
+
+Ownership model:
+  - Ordinary authenticated users may SELECT their own profile and UPDATE only
+    full_name and phone, under the existing self-row RLS.
+  - They may not INSERT profiles or change id, person_id, active or timestamps.
+  - Signup continues through the existing postgres-owned handle_new_user trigger;
+    it inserts an unlinked profile and ignores person_id in user metadata.
+  - The server verifies the bearer session through Supabase Auth. It derives the
+    actor from that verified result, hashes the token, and passes only these two
+    values to a service-only transactional function. No caller-supplied person
+    UUID or user UUID is accepted as authority.
+  - The database derives the participant from the token-matched ticket. Existing
+    non-null links cannot be changed to a different participant through a claim.
+  - Database owners and the service role remain trusted principals. This does not
+    protect against stolen service credentials or a compromised database owner.
+
+Inspected ownership-write paths:
+  - Direct profile UPDATE/INSERT/upsert: restricted by table/column grants plus
+    an invoker AFTER-row ownership guard.
+  - link_my_profile_to_person(uuid): execution revoked from PUBLIC, anon,
+    authenticated and service_role; body retained, not used as a fallback.
+  - Existing claim route: split privileged writes replaced with one claim RPC.
+  - handle_new_user: unchanged; no person_id assignment in its current body.
+  - profiles_updated_at/set_updated_at: unchanged; timestamp only.
+  - New claim_ticket_for_user: trusted service/DB-owner context only, token-bound.
+
+Fresh prechange metadata is outside Git at:
+<LOCAL_WORKSPACE>/NOD-assignment04-evidence/prechange-live-metadata.json
+It includes grants, policy/function/trigger definitions and aggregate linkage
+counts only, not account/participant identifiers or personal record contents.
+An existing link was observed in aggregate; its legitimacy was not independently
+proven. No links were reset, relinked, or otherwise changed.
+
+2. Affected files and objects
+
+Application:
+  app/api/tickets/claim/route.ts
+    Authenticates the bearer, validates JSON/token input, hashes the trimmed
+    token, calls one RPC, and maps expected denial codes to safe HTTP errors.
+    Missing/forbidden RPC fails closed as 503. Unknown failures are generic 500.
+    Logs omit tokens, request bodies, actor IDs and provider diagnostic messages.
+    Preserves the existing nested ticket/event/player success response shape.
+
+Proposed migration:
+  supabase/migrations/20261113141232_secure_participant_ownership.sql
+    public.profiles table/column ACLs
+    public.link_my_profile_to_person(uuid) ACL
+    public.guard_profile_person_ownership() — new SECURITY INVOKER trigger function
+    profiles_guard_person_ownership — new AFTER INSERT OR UPDATE row trigger
+    public.claim_ticket_for_user(uuid,text) — new SECURITY INVOKER claim function
+
+Tests:
+  tests/helpers/load-claim-route.mjs
+  tests/ticket-claim-route.test.mjs
+  tests/participant-ownership-migration.test.mjs
+  tests/sql/participant-ownership.isolated.sql
+
+Documentation:
+  docs/assignment-04-participant-ownership.txt
+
+No dependency, environment, payment/email configuration, RLS policy, signup,
+account/history UI, database record, Git history or deployment changes were made.
+New files are local/uncommitted; no staging, commits or pushes were performed.
+
+3. Proposed migration behavior and concurrency rationale
+
+The migration uses one BEGIN/COMMIT transaction. It removes table-level AND
+column-level browser grants before restoring SELECT and UPDATE(full_name,phone).
+It does not weaken row policies. The AFTER guard checks the final person_id after
+BEFORE triggers, permits null initial linkage and unchanged existing linkage,
+and otherwise requires a trusted CURRENT_USER. It does not trust mutable JWT/GUC
+settings or introduce a SECURITY DEFINER helper. Its EXECUTE grant to authenticated
+allows trigger use without privilege elevation; a trigger-returning function is
+not an ordinary callable participant-link RPC.
+
+The claim function locks the actor profile first, then the token-matched ticket.
+This serializes claims for the same account and the same ticket. It checks token
+presence, prior claim, expiry and holder identity, refuses changing an existing
+link, updates the ownership pointer, and conditionally consumes the token. A
+zero-row consumption raises an exception, rolling back the ownership update.
+The existing immediate unique profiles_person_id_unique index prevents different
+accounts adopting the same person through different valid tickets. Raw tokens
+are never passed to SQL; consumed hashes and token timestamps are cleared.
+
+The migration also validates effective browser privileges, trusted-role
+membership, the existing ownership unique index, and RLS activation. Unexpected
+inherited grants or schema drift abort the transaction rather than producing a
+partially secured deployment. Runtime behavior still needs isolated DB testing.
+
+Existing expiry semantics are retained: a non-null expiry must be in the future;
+legacy null-expiry tokens remain accepted. No token reissue or mass invalidation
+is included. Existing ticket status/payment/event eligibility rules are not
+expanded by this narrowly scoped change.
+
+4. Local verification actually executed
+
+PASS — node --test tests/ticket-claim-route.test.mjs tests/participant-ownership-migration.test.mjs
+  31 tests, 31 passed, 0 failed.
+  Mocked route tests execute the real transpiled TypeScript route, substitute its
+  Supabase dependency and forbid network I/O. They cover verified actor/hash-only
+  RPC invocation, spoofed identities, missing/invalid auth, malformed JSON/token
+  input, expected database denials, repeated claims, concurrent route dispatch,
+  missing RPC/privileges, expiry, and avoiding diagnostic/token leakage.
+  Static SQL tests cover grant allowlists, retired linkage, invoker guard,
+  preservation of null/unchanged links, transaction/lock/consumption contracts,
+  effective privilege/uniqueness checks and unchanged RLS/data definitions.
+  The SQL fixture suite's approval gate/rollback are inspected, not executed.
+
+PASS — node node_modules/typescript/bin/tsc --noEmit --incremental false
+PASS — affected route/test/helper ESLint, using existing project rules.
+PASS — git diff --check for tracked changes; whitespace check of all seven
+  changed/new application, migration, test and documentation files.
+PASS — added/new-source security-pattern scan found no production credentials,
+  shell injection, dynamic eval, unsafe deserialization or interpolated SQL.
+  Its sole credential-pattern match was the explicitly synthetic test token.
+
+PRE-EXISTING — full-project ESLint still reports four errors/three warnings:
+  app/account/page.tsx:151,197 — unescaped apostrophes
+  app/checkout/return/page.tsx:26 — unescaped apostrophe
+  app/checkout/success/page.tsx:139 — unescaped apostrophe
+  Navigation warnings in account, login and CheckoutForm.
+  No unrelated lint fixes or rule relaxations were made.
+
+BLOCKED/SKIPPED — fresh production build:
+  SUPABASE_SECRET_KEY is absent from the current process and Next production
+  environment files. The existing admin client throws without it. The prior
+  Assignment 03 build compiled before failing for this same missing variable.
+  No placeholder secret was introduced and that prior compile is not reported
+  as a successful build of the current changes.
+
+NOT RUN — migration execution, database authorization assertions, actual
+multi-connection races, browser signup/login/claim/history flows, production
+build, payments, real emails, deployment. Static/mocked checks do not prove these.
+
+5. Isolated database acceptance gate — still required
+
+No isolated environment has been approved or configured, so do not run the SQL
+fixture suite yet. Do not use the application's production connection for it.
+
+After separate product-owner approval:
+  1. Confirm an isolated project and credential source by public project reference;
+     independently verify it is not the hosted NOD production project. Do not
+     put credentials in commands, Git, logs or chat. Use secure libpq configuration.
+  2. Review and apply the proposed migration to that isolated schema only.
+  3. Run tests/sql/participant-ownership.isolated.sql on that explicitly selected
+     isolated connection, with psql's nod_isolated_test_approved variable set to
+     APPROVED_ISOLATED_TEST_ONLY. The file refuses to run without the opt-in.
+     It creates synthetic users/people/order/ticket fixtures, tests ordinary
+     profile edits, rejects direct assignment/INSERT/legacy RPC/service RPC from
+     a browser role, tests invalid/expired/consumed tokens and ownership conflict,
+     verifies legitimate claims and own-vs-cross-user RLS visibility, then rolls
+     table changes back. Identity sequences can advance despite ROLLBACK: this
+     is NOT a reason to run it on production. It has not been runtime validated.
+  4. Separately use two database connections/actors to race the same token, two
+     tokens for the same account with different holders, and two accounts with
+     tickets for the same holder. Assert at most one permitted owner, consistent
+     claim metadata, no ownership reassignment, no partial state after failure,
+     and an appropriate losing-request denial. A lock-contract regex and mocked
+     concurrent dispatch are not substitutes for these real concurrency tests.
+  5. Test signup/login, ordinary profile editing via authenticated Supabase,
+     claim-page success/errors, existing links, ticket visibility and history in
+     a browser. Confirm no hidden client still calls the retired UUID RPC.
+  6. Supply the necessary local environment securely and rerun production build.
+
+Release/deployment approval remains required even after those tests pass.
+
+6. Deployment order and rollback plan — proposed, NOT executed
+
+Review SQL/application changes together. After isolated acceptance and explicit
+release approval, capture current definitions/grants and a fresh verified backup.
+Apply the reviewed migration before deploying the route that requires its RPC.
+The old route uses the service role, so browser-grant tightening does not itself
+remove its database access; keep any mixed-version interval short because the
+old route's split-write race remains until the new route is deployed.
+Deploying the new route first would fail closed with a 503 if the RPC is absent.
+Verify browser effective grants, unchanged RLS/indexes and application behavior.
+
+Preferred operational rollback preserves the ownership boundary:
+  - Pause claims by revoking service_role EXECUTE on claim_ticket_for_user after
+    explicit approval. The new endpoint returns 503 for the denied RPC.
+  - Keep restricted profile grants and the ownership guard in place.
+  - Fix forward or restore a separately reviewed compatible route. Do not restore
+    UUID-only browser linking as a convenience fallback.
+
+A complete reverse migration is intentionally not provided as an automatic down
+script: restoring the old broad profile grants and legacy RPC reopens the known
+critical vulnerability. If explicitly required, reconstruct exact prior ACLs and
+definitions from the preserved prechange evidence/backup in a reviewed recovery
+procedure, and coordinate route/function/trigger rollback in one maintenance
+window. Do not restore a whole production database merely to reverse these ACLs.
+
+Rollback does not undo successful post-release ownership claims or recover
+cleared raw tokens. Preserve legitimate links and claimed-ticket history. Never
+mass-clear links, reset users, resurrect consumed tokens, or delete test/customer
+data without separate approval. Lost claim-response recovery/token reissue is a
+separate audited product workflow, not an automatic rollback operation.
+
+7. Remaining risks and review status
+
+The hosted vulnerability remains present: no proposed SQL or application change
+has been applied to production. Local test success is not a production security
+attestation. Existing links have been preserved, not forensically proven valid.
+A compromised trusted service/database principal remains outside this boundary.
+Legacy null-expiry tokens and existing claim-page response/presentation behavior
+are preserved rather than redesigned. Database integration, true concurrency,
+browser regressions and production build remain release gates.
+
+The initial independent read-only review found no concrete security defect in
+the claim route/migration, but failed an intermediate snapshot during the ESM
+conversion: .cjs files temporarily contained ESM imports. That conversion is
+finished: tests/helpers/load-claim-route.mjs uses an ESM export, both test files
+are .mjs, and the final 31-test run and affected-file ESLint pass.
+
+Final independent read-only review PASSED: no concrete security concerns or logic
+errors were found in scope. The reviewer independently reran the Node tests:
+exit 0, 31 passed, 0 failed; confirmed the ESM conversion; reviewed the final
+route, migration verification block, isolated SQL fixture and documentation
+against preserved schema metadata. No database/API/network operations occurred.
+This is local code-review acceptance only, not runtime SQL verification or
+permission to deploy. The reviewer explicitly retained isolated database and
+real multi-connection testing as release gates.
+Stop here for product-owner review and environment/test approval; do not apply
+or deploy.

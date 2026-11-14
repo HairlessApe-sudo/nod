@@ -1,0 +1,89 @@
+import { supabase } from "@/lib/supabase";
+import { publicImageSource } from "@/lib/visitor-content";
+
+export type PublicEvent = {
+  id: string; name: string; slug: string; starts_at: string; ends_at: string | null;
+  short_description: string | null; description: string | null;
+  location_name: string | null; location_address: string | null;
+  featured_image_url: string | null; catering_included: boolean;
+};
+export type EventListState = { status: "loading" } | { status: "error" } | { status: "success"; events: PublicEvent[] };
+const EVENT_FIELDS = "id,name,slug,status,starts_at,ends_at,short_description,description,location_name,location_address,featured_image_url,catering_included";
+const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+const text = (value: unknown): string | null => typeof value === "string" && value.trim() ? value : null;
+const date = (value: unknown): value is string => typeof value === "string" && /T/.test(value) && Number.isFinite(Date.parse(value));
+const slugIsSafe = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 200
+  && value !== "." && value !== ".." && !/[\s/\\?#\u0000-\u001f\u007f]/.test(value);
+
+function publicEvent(value: unknown): PublicEvent | null {
+  if (!record(value) || value.status !== "published" || !text(value.id) || !text(value.name)
+    || !slugIsSafe(value.slug) || !date(value.starts_at)) return null;
+  return {
+    id: value.id as string, name: value.name as string, slug: value.slug, starts_at: value.starts_at,
+    ends_at: date(value.ends_at) ? value.ends_at : null,
+    short_description: text(value.short_description), description: text(value.description),
+    location_name: text(value.location_name), location_address: text(value.location_address),
+    featured_image_url: publicImageSource(value.featured_image_url), catering_included: value.catering_included === true,
+  };
+}
+
+export type PublicTicketType = {
+  id: string; name: string; description: string | null; price_cents: number;
+  quantity_available: number | null; sales_start: string | null; sales_end: string | null; catering_included: boolean;
+};
+export type TicketListState = { status: "error" } | { status: "success"; ticketTypes: PublicTicketType[] };
+export type EventDetailState = { status: "not_found" } | { status: "error" }
+  | { status: "success"; event: PublicEvent; tickets: TicketListState };
+
+function publicTicket(value: unknown, eventId: string, now: Date): PublicTicketType | null {
+  if (!record(value) || value.active !== true || value.event_id !== eventId || !text(value.id) || !text(value.name)
+    || typeof value.price_cents !== "number" || !Number.isSafeInteger(value.price_cents) || value.price_cents < 0) return null;
+  const quantity = value.quantity_available;
+  if (quantity !== null && (typeof quantity !== "number" || !Number.isSafeInteger(quantity) || quantity <= 0)) return null;
+  if (value.sales_start !== null && (!date(value.sales_start) || Date.parse(value.sales_start) > now.getTime())) return null;
+  if (value.sales_end !== null && (!date(value.sales_end) || Date.parse(value.sales_end) < now.getTime())) return null;
+  return {
+    id: value.id as string, name: value.name as string, description: text(value.description), price_cents: value.price_cents,
+    quantity_available: quantity as number | null, sales_start: value.sales_start as string | null,
+    sales_end: value.sales_end as string | null, catering_included: value.catering_included === true,
+  };
+}
+
+export async function loadEventDetail(slug: string, now: Date = new Date()): Promise<EventDetailState> {
+  if (!slugIsSafe(slug)) return { status: "not_found" };
+  if (!Number.isFinite(now.getTime())) return { status: "error" };
+  try {
+    const { data, error } = await supabase.from("events").select(EVENT_FIELDS)
+      .eq("slug", slug).eq("status", "published").maybeSingle();
+    if (error) return { status: "error" };
+    if (!data || data.status !== "published" || data.slug !== slug) return { status: "not_found" };
+    const event = publicEvent(data);
+    if (!event) return { status: "error" };
+    let tickets: TicketListState = { status: "error" };
+    try {
+      const { data: rows, error: ticketError } = await supabase.from("ticket_types")
+        .select("id,event_id,active,name,description,price_cents,quantity_available,sales_start,sales_end,catering_included")
+        .eq("event_id", event.id).eq("active", true).order("price_cents", { ascending: true });
+      if (!ticketError && Array.isArray(rows)) {
+        const ticketTypes = rows.map(value => publicTicket(value, event.id, now)).filter((ticket): ticket is PublicTicketType => ticket !== null);
+        ticketTypes.sort((a, b) => a.price_cents - b.price_cents || a.name.localeCompare(b.name));
+        tickets = { status: "success", ticketTypes };
+      }
+    } catch { /* Keep the published event visible without fabricating ticket availability. */ }
+    return { status: "success", event, tickets };
+  } catch { return { status: "error" }; }
+}
+
+// Publishable client + existing RLS, never privileged visitor reads. Projections
+// and defensive checks are additional safeguards, not replacements for RLS.
+export async function loadUpcomingEvents(now: Date = new Date()): Promise<EventListState> {
+  if (!Number.isFinite(now.getTime())) return { status: "error" };
+  try {
+    const { data, error } = await supabase.from("events").select(EVENT_FIELDS)
+      .eq("status", "published").gte("starts_at", now.toISOString()).order("starts_at", { ascending: true });
+    if (error || !Array.isArray(data)) return { status: "error" };
+    const events = data.map(publicEvent).filter((event): event is PublicEvent => event !== null && Date.parse(event.starts_at) >= now.getTime());
+    events.sort((a, b) => Date.parse(a.starts_at) - Date.parse(b.starts_at) || a.name.localeCompare(b.name));
+    return { status: "success", events };
+  } catch { return { status: "error" }; }
+}

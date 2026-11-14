@@ -1,257 +1,76 @@
 "use client";
 
-import Link from "next/link";
-import { Suspense, useEffect, useState } from "react";
-import { useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "@/lib/supabase";
+import { TicketClaimResult } from "@/components/TicketClaimResult";
+import { createClaimClient, type ClaimPageState } from "@/lib/ticket-claim-client";
+import { createClaimJourney } from "@/lib/ticket-claim-flow";
+import { parseClaimTokenQuery } from "@/lib/ticket-claim-contract";
+import { authReturnHref, getTabStorage, rememberClaimReturn } from "@/lib/claim-auth-return";
 
-type ClaimResult = {
-  ticket?: {
-    id: string;
-    ticket_number: number;
-    status: string;
-  };
-  event?: {
-    id: string;
-    name: string;
-  };
-  player?: {
-    id: string;
-    first_name: string;
-    last_name: string;
-  };
-  error?: string;
-};
+// Retain in-flight work across effect replay, never in persistent browser storage.
+const client = createClaimClient();
+const loading: ClaimPageState = { status: "loading" };
 
 function ClaimTicketContent() {
-  const searchParams = useSearchParams();
-  const token = searchParams.get("token");
-
-  const [message, setMessage] = useState(
-    "Checking your account..."
-  );
-
-  const [result, setResult] =
-    useState<ClaimResult | null>(null);
-
-  const [loading, setLoading] = useState(true);
+  const query = useSearchParams();
+  const router = useRouter();
+  const token = parseClaimTokenQuery(new URLSearchParams(query.toString()));
+  const [view, setView] = useState<{ token: string | null; state: ClaimPageState }>({ token, state: loading });
+  const [authInNewTab, setAuthInNewTab] = useState(false);
+  const journeyRef = useRef<{ token: string | null; journey: ReturnType<typeof createClaimJourney> } | null>(null);
 
   useEffect(() => {
-    let cancelled = false;
-
-    async function claimTicket() {
-      if (!token) {
-        setMessage(
-          "No ticket claim token was provided."
-        );
-        setLoading(false);
-        return;
-      }
-
-      try {
-        const {
-          data: { session },
-          error: sessionError,
-        } = await supabase.auth.getSession();
-
-        if (sessionError) {
-          throw new Error(
-            "Unable to check your login session."
-          );
-        }
-
-        if (!session) {
-          setMessage(
-            "You need to log in before you can claim this ticket."
-          );
-          setLoading(false);
-          return;
-        }
-
-        const response = await fetch(
-          "/api/tickets/claim",
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: `Bearer ${session.access_token}`,
-            },
-            body: JSON.stringify({ token }),
-          }
-        );
-
-        const data = await response.json();
-
-        if (!response.ok) {
-          throw new Error(
-            data.error || "Unable to claim ticket."
-          );
-        }
-
-        if (!cancelled) {
-          setResult(data);
-          setMessage(
-            "Your ticket has been successfully claimed."
-          );
-        }
-      } catch (error) {
-        if (!cancelled) {
-          setMessage(
-            error instanceof Error
-              ? error.message
-              : "Unable to claim ticket."
-          );
-        }
-      } finally {
-        if (!cancelled) {
-          setLoading(false);
-        }
-      }
-    }
-
-    claimTicket();
-
+    const journey = createClaimJourney({
+      token,
+      getSession: () => supabase.auth.getSession(),
+      submit: client.submit,
+      clear: client.clear,
+      publish: state => setView({ token, state }),
+    });
+    journeyRef.current = { token, journey };
+    void journey.run();
+    // Forward exact SDK session context without calling Auth inside its callback.
+    const { data: { subscription } } = supabase.auth.onAuthStateChange(journey.onSession);
     return () => {
-      cancelled = true;
+      journey.dispose();
+      subscription.unsubscribe();
+      if (journeyRef.current?.journey === journey) journeyRef.current = null;
     };
   }, [token]);
 
-  return (
-    <main className="min-h-screen bg-[#09090b] px-6 py-16 text-white">
-      <div className="mx-auto max-w-2xl text-center">
-        <p className="text-sm font-semibold uppercase tracking-[0.35em] text-gray-500">
-          Nerds of Darts
-        </p>
+  function authenticate(path: "/login" | "/signup") {
+    if (!token) return;
+    const target = `/claim-ticket?${new URLSearchParams({ token })}`;
+    const handle = rememberClaimReturn(getTabStorage(), target);
+    if (handle) router.push(authReturnHref(path, handle));
+    else {
+      // Keep the original claim tab rather than leaking the token into login URLs.
+      setAuthInNewTab(true);
+      try { window.open(path, "_blank", "noopener,noreferrer"); }
+      catch { /* The view also provides a safe explicit new-tab sign-in link. */ }
+    }
+  }
 
-        {loading ? (
-          <>
-            <div className="mx-auto mt-10 flex h-16 w-16 items-center justify-center rounded-full bg-white/10 text-2xl">
-              ...
-            </div>
-
-            <h1 className="mt-6 text-4xl font-bold">
-              Claiming ticket
-            </h1>
-
-            <p className="mt-4 text-gray-400">
-              Please wait while we connect your
-              ticket to your account.
-            </p>
-          </>
-        ) : result?.ticket ? (
-          <>
-            <div className="mx-auto mt-10 flex h-16 w-16 items-center justify-center rounded-full bg-green-500/20 text-3xl">
-              ✓
-            </div>
-
-            <h1 className="mt-6 text-4xl font-bold">
-              Ticket claimed
-            </h1>
-
-            <p className="mt-4 text-lg text-gray-400">
-              {message}
-            </p>
-
-            {result.event && (
-              <div className="mt-8 rounded-2xl border border-white/10 bg-white/[0.03] p-6 text-left">
-                <p className="text-sm text-gray-500">
-                  Event
-                </p>
-
-                <p className="mt-1 text-xl font-semibold">
-                  {result.event.name}
-                </p>
-
-                {result.player && (
-                  <div className="mt-5">
-                    <p className="text-sm text-gray-500">
-                      Player
-                    </p>
-
-                    <p className="mt-1 font-semibold">
-                      {result.player.first_name}{" "}
-                      {result.player.last_name}
-                    </p>
-                  </div>
-                )}
-
-                <div className="mt-5">
-                  <p className="text-sm text-gray-500">
-                    Ticket
-                  </p>
-
-                  <p className="mt-1 font-semibold">
-                    #{result.ticket.ticket_number}
-                  </p>
-                </div>
-
-                <div className="mt-5">
-                  <p className="text-sm text-gray-500">
-                    Status
-                  </p>
-
-                  <p className="mt-1 font-semibold capitalize">
-                    {result.ticket.status}
-                  </p>
-                </div>
-              </div>
-            )}
-
-            <Link
-              href="/account"
-              className="mt-8 inline-block rounded-xl bg-white px-6 py-3 font-semibold text-black transition hover:bg-gray-200"
-            >
-              View my account
-            </Link>
-          </>
-        ) : (
-          <>
-            <div className="mx-auto mt-10 flex h-16 w-16 items-center justify-center rounded-full bg-red-500/20 text-2xl">
-              !
-            </div>
-
-            <h1 className="mt-6 text-4xl font-bold">
-              Unable to claim ticket
-            </h1>
-
-            <p className="mt-4 text-gray-400">
-              {message}
-            </p>
-
-            <div className="mt-8 flex flex-col items-center gap-3 sm:flex-row sm:justify-center">
-              <Link
-                href="/login"
-                className="rounded-xl bg-white px-6 py-3 font-semibold text-black transition hover:bg-gray-200"
-              >
-                Log in
-              </Link>
-
-              <Link
-                href="/account"
-                className="rounded-xl border border-white/10 px-6 py-3 font-semibold text-white transition hover:bg-white/10"
-              >
-                My account
-              </Link>
-            </div>
-          </>
-        )}
-      </div>
-    </main>
-  );
+  return <TicketClaimResult
+    state={view.token === token ? view.state : loading}
+    onAuthenticate={authenticate}
+    onConfirm={() => {
+      const active = journeyRef.current;
+      // A queued click from a previous render must not confirm a different link.
+      if (active?.token === token && view.token === token) void active.journey.confirm(view.state);
+    }}
+    onCheckSession={() => {
+      const active = journeyRef.current;
+      if (active?.token === token) void active.journey.run();
+    }}
+    authInNewTab={authInNewTab}
+  />;
 }
 
 export default function ClaimTicketPage() {
-  return (
-    <Suspense
-      fallback={
-        <main className="min-h-screen bg-[#09090b] px-6 py-16 text-center text-white">
-          <h1 className="mt-8 text-3xl font-bold">
-            Loading ticket claim...
-          </h1>
-        </main>
-      }
-    >
-      <ClaimTicketContent />
-    </Suspense>
-  );
+  return <Suspense fallback={<TicketClaimResult state={loading} onAuthenticate={() => {}} onConfirm={() => {}} onCheckSession={() => {}} />}>
+    <ClaimTicketContent />
+  </Suspense>;
 }
