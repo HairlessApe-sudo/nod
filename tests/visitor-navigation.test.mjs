@@ -10,7 +10,7 @@ function Link({ prefetch, children, ...props }) {
   return React.createElement('a', props, children);
 }
 const Image = 'img';
-const allowed = ['/', '/events', '/about', '/account', '/login', '/signup'];
+const allowed = ['/', '/events', '/about', '/account', '/account/tickets', '/login', '/signup'];
 const session = { access_token: 'synthetic-secret', user: { id: 'synthetic-id', email: 'private@example.invalid' } };
 const nodes = view => view == null || typeof view !== 'object' ? [] : Array.isArray(view) ? view.flatMap(nodes) : [view, ...nodes(view.props?.children)];
 const text = view => view == null || typeof view === 'boolean' ? '' : Array.isArray(view) ? view.map(text).join(' ') : typeof view === 'object' ? text(view.props?.children) : String(view);
