@@ -1,6 +1,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { decimalStringToCents } from "@/lib/money";
 import {
   encryptClaimEmailPayload,
   generateTicketClaimData,
@@ -31,8 +32,9 @@ type FulfilledTicket = {
   newly_created: boolean;
 };
 
-function centsFromMollieValue(value: string): number {
-  return Math.round(Number.parseFloat(value) * 100);
+// Exact decimal parsing: never derive authoritative amounts through floating point.
+function centsFromMollieValue(value: unknown): number {
+  return decimalStringToCents(value) ?? Number.NaN;
 }
 
 export async function POST(request: NextRequest) {

@@ -240,7 +240,7 @@ BEGIN
   IF EXISTS (SELECT 1 FROM nod_ops_private.waitlist w WHERE w.event_id = p_event_id AND w.status = 'waiting') THEN
     v_actions := v_actions || '["Waitlist entries are waiting for manual follow-up."]'::jsonb;
   END IF;
-  RETURN pg_catalog.jsonb_build_object('success', true, 'eventStatus', e.status, 'ticketTypes', v_types, 'totals', v_tot, 'actions', v_actions);
+  RETURN pg_catalog.jsonb_build_object('success', true, 'eventName', e.name, 'startsAt', e.starts_at, 'eventStatus', e.status, 'ticketTypes', v_types, 'totals', v_tot, 'actions', v_actions);
 END $fn$;
 
 -- ---------------------------------------------------------------- orders (NOD-14.9)

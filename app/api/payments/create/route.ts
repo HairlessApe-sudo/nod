@@ -1,3 +1,4 @@
+import { centsToDecimalString } from "@/lib/money";
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { checkoutCookieName, verifyCheckoutAccess } from "@/lib/checkout-access";
@@ -146,9 +147,7 @@ export async function POST(
     // Mollie expects decimal EUR amounts.
     // --------------------------------------------------------
 
-    const amount = (
-      order.total_cents / 100
-    ).toFixed(2);
+    const amount = centsToDecimalString(order.total_cents);
 
     const redirectUrl =
       `${siteUrl}/checkout/return?order=${encodeURIComponent(
