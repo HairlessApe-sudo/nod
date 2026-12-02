@@ -1,0 +1,96 @@
+ASSIGNMENT 11 — EVENT ADMINISTRATION
+
+Release scope
+The existing Next.js application now contains /admin, protected administration
+APIs, event/location/ticket-category editors and a paginated registration overview.
+No separate administration application, authentication identity model or payment
+provider was introduced. Existing visitor components and neutral branding remain.
+
+Hosted safety boundary
+A04 ownership, A09 atomic inventory and A11 administration SQL remain unapplied.
+All administration record-write APIs deny production requests with generic 503,
+no-store responses before Auth/database I/O. Authorization RPC absence also fails
+closed. There is no direct-table or frontend-only authorization fallback.
+Publishing source migrations does not execute them. Production payments, payment
+callbacks, email workers and development-payment simulation remain disabled by the
+previous reviewed guards. No hosted records, roles, accounts or schema were changed.
+
+Implemented interfaces
+- Dashboard: authoritative upcoming/draft/published/completed counts, event links
+  and operational warnings; no invented metrics.
+- Events: draft creation and optimistic-version editing of title, slug,
+  description, event type, timestamps, capacity, status, catering/image,
+  managed venue, registration planning dates and private organizer notes.
+- Publication: readiness checks in the proposed transaction; real existing
+  completed/cancelled states, terminal lifecycle, explicit destructive-transition
+  confirmations and publish-before-sold-out rules.
+- Locations: one reusable managed model because inspected schema had only inline
+  venue snapshots. Existing unmanaged event snapshots survive unrelated saves;
+  managed venue snapshots refresh only when an administrator saves the event.
+- Ticket categories: existing ticket_types model, integer EUR cents, allocations,
+  sales dates, active state, expected versions and authoritative capacity checks.
+- Registrations: paginated order reference/category/state/ticket-count/payment
+  overview. No participant identities, provider identifiers or claim material.
+
+Authorization and privacy
+Existing Supabase Auth verifies identity; an active existing profile with an
+owner/admin role is required through protected service-only SQL. Browser role
+claims, email, person linkage and posted actor UUIDs never grant authority.
+The explicit session-verification action bridges an existing SDK session to a
+short-lived HttpOnly Strict cookie for the server-rendered shell. Data/action
+APIs require the current verified SDK bearer and never fall back to an older
+shell cookie. Every API rechecks identity and role; every SQL RPC rechecks the
+trusted actor, with profile/role share locks for revocation serialization.
+Sign-out/account changes immediately hide the old workspace. Explicit verification
+of the current SDK session is required to reload a fresh workspace. No automatic
+save, mutation retry, previous-form restoration or write replay is performed.
+Private errors are sanitized; administration responses are no-store. Organizer
+notes use private metadata rather than expanding public events with private text.
+
+Database proposal and prerequisites
+supabase/migrations/20261114180000_event_administration.sql
+Read docs/event-administration-sql.txt for source/schema attestations, ownership
+and inventory prerequisites, service-only grants, role-model protections,
+rollback considerations and the required future isolated integration matrix.
+Earlier A04/A09 proposals are preserved unchanged. New mutations follow the
+existing event -> sorted ticket-category lock order and count committed inventory
+plus live unexpired holds. Do not infer PostgreSQL concurrency proof from tests.
+
+Important functional boundaries
+Registration opening/closing fields are planning metadata, not checkout admission
+controls. Changing event status to cancelled does not cancel/refund existing
+orders or stop existing A09 payment fulfillment. No new registration, participant,
+refund, fulfillment or email workflow was implemented. Completed is the existing
+schema's archive-equivalent; no invented archived enum was added.
+Administration writes remain disabled even if migrations later become available;
+activation requires a separate reviewed change and integration approval.
+
+Validation evidence
+Final source application validation: 647 automated tests passed, zero failures,
+skips or cancellations; TypeScript and production build passed. ESLint has zero
+errors and the two pre-existing navigation warnings in account/checkout code.
+Synthetic loopback browser evidence covers desktop/mobile admin screens, labels,
+no document overflow, private registration projection, explicit SDK-session
+recovery with an old shell cookie, event editing/publication and visibility in the
+existing public event listing. These are mocks, not hosted Auth/database evidence.
+Initial online visitor smoke used the existing replacement Vercel alias and
+existing published event; no artificial hosted events or transactional actions.
+
+Independent review
+Initial review identified two medium acceptance defects: missing explicit
+account-switch verification recovery, and SQL map URLs admitted despite rejection
+by the HTTP projector, including a malformed Punycode edge case found during
+re-review. These received red-first regression fixes. Final independent UI/Auth
+and SQL source reviews passed, with no remaining security concerns or logic
+errors reported. These verdicts cover static/mocked application acceptance, not
+hosted database execution or deployment approval. Detailed evidence/logs stay
+outside Git. The file/security audit approval timed out without execution; no
+retry, staging, commit, push or deployment followed that timeout.
+
+Remaining acceptance / release steps
+Reconcile fresh independent review with final source, audit exact staged blobs,
+commit/push main, match GitHub/Vercel source SHA, and run post-deployment read-only
+visitor and anonymous/fail-closed administration smoke tests. Do not claim hosted
+administration management, PostgreSQL compilation/RLS/ACL/concurrency/rollback,
+real Auth role integration or inventory guarantees have been verified.
+Do not begin player/team management under this assignment.

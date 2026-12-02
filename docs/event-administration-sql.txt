@@ -1,0 +1,276 @@
+A11 — EVENT ADMINISTRATION SQL PROPOSAL
+Date: 2026-11-14. LOCAL ONLY; NOT APPLIED.
+
+STATUS / PERMITTED EVIDENCE
+No SQL execution, SQL parser, DB connection, hosted writes, records, role
+assignments, environment edits, server, install, network or Git writes were used.
+PostgreSQL compilation, actual function resolution, runtime ACL/RLS, concurrent
+sessions, rollback and migration replay remain UNVERIFIED. Node source-contract
+tests inspect text: they are not PostgreSQL behavior or concurrency proof.
+The location regression compares safe source-extracted predicates against the
+actual parseLocationInput/projectAdminLocation TypeScript functions in the local
+network-denying harness. Its regex-only interpreter checks the allowed grammar;
+it uses no eval and is not SQL execution. JavaScript regex checks of shared ASCII
+fixtures do not establish PostgreSQL regex equivalence or complete URL parity.
+Run only the existing local Node harness:
+  node --test tests/admin-migration.test.mjs
+  node --test
+This unit adds only the migration, this document and admin-migration.test.mjs.
+A04/A09 migrations and A10 production safety guards are not changed.
+A11 application writes must remain disabled whenever NODE_ENV === 'production'.
+Neither the existence of this proposal nor passing tests authorizes activation.
+
+SCHEMA BASIS AND NON-REPAIRING PRECONDITIONS
+Fresh schema-only metadata:
+  ../NOD-assignment11-evidence/schema-metadata.json
+Historical constraints, indexes, triggers and source:
+  ../NOD-audit-2026-11-13-assignment03/live-catalog.json
+The fresh capture confirms owner/admin/finance/editor user_role, profiles.active,
+profile_roles(profile_id,role,created_at), no location model, and actual statuses
+  draft / published / sold_out / completed / cancelled.
+It reports atomic RPC absent. A04 and A09 are NOT assumed deployed.
+
+Any future execution requires a NEW approval naming an isolated PostgreSQL 17
+target and synthetic fixture scope. Do not apply to hosted NOD. First apply and
+validate separately approved A04 20261113141232 and A09 20261114140000. Both IDs
+must appear in supabase_migrations.schema_migrations; the inventory alone does
+not prove the required security shape. A11 additionally checks function source,
+owner, security settings and effective browser/service ACLs. PostgreSQL newer
+than 17 is not certified merely because the numeric guard admits it.
+
+Trusted postgres must own the existing RLS tables and all new SECDEF functions.
+Use READ COMMITTED only. Existing read-only event/category/order policies remain
+unchanged, not replaced with broad admin or public policies. The published-event
+predicate is checked against pg_get_expr under empty search_path, so enum types
+are explicitly public-qualified. A changed deparser rendering must be reviewed,
+not worked around by removing the check. Disabled RLS, unexpected write policies,
+trusted browser-role membership, bypass/superuser/create-role flags, public-schema
+CREATE privileges, or A04-protected profile INSERT/UPDATE privileges abort.
+
+The historical catalog has broad browser table ACLs even where RLS denies writes.
+A11 REVOKES browser/PUBLIC write, TRUNCATE, trigger and reference privileges on
+profile_roles, events and ticket_types, plus destructive privileges on profiles.
+Explicit profile_roles column grants are revoked too. Effective inherited and
+column-level privileges are checked at the end; unresolved inheritance aborts,
+not silently alters another role. Existing browser SELECT policies remain intact.
+A11 never assigns owner/admin, creates a new role model, or inserts role/profile
+rows. No credentials, payment configuration or service secrets are installed.
+
+The future approved operator must supply transaction-local review attestations:
+  nod.admin_legacy_attested = reviewed_nonrepairing_v1
+  nod.admin_writers_quiesced = attested
+  nod.admin_source_manifest = JSON object described below
+These are deliberate stop gates, NOT environment changes made by this assignment.
+Never manufacture an attestation merely to pass the migration.
+
+SOURCE MANIFEST: no post-A09 canonical server rendering is available locally.
+An independent reviewer must approve a schema-only manifest before execution.
+With empty search_path, keys are exact oid::regprocedure::text identities; values
+are md5(replace(pg_get_functiondef(oid), chr(13), '')). MD5 is a drift fingerprint,
+not a security MAC. It covers ALL functions in nod_checkout_private, plus public
+claim_ticket_for_user, link_my_profile_to_person if still present, create_checkout_draft,
+cancel_checkout_draft, fulfill_paid_order, fulfill_paid_order_with_email,
+handle_new_user and set_updated_at (every overload selected by those names).
+Compare exact JSON equality, no whitespace/source normalization except CR removal.
+Do not auto-approve a fresh target-derived manifest or reuse historical pre-A09
+hashes for moved/wrapped functions. Missing or changed source means STOP and review.
+The manifest and legacy attestation must also establish that no alternate callable
+SECDEF/helper/trigger can grant roles, mutate protected profile fields, reassign
+categories or bypass the A09 inventory lock discipline.
+
+Quiesce ALL writers through cutover: administration, draft/checkout, callbacks,
+imports, refunds/status edits, direct service writes and workers. A11 obtains a
+maintenance table barrier but is not an operational quiescence mechanism.
+Attest legacy event/category names, field lengths, safe URLs, valid timestamps,
+order-number bounds, inventory state/relationships, total-capacity meaning and
+source dependencies. All quantities must retain A09 TOTAL semantics, not remaining
+stock. Existing published events may retain inline-only venues; there is no
+backfill, auto-unpublish, slug repair, recategorization or note seeding. Explicit
+checks reject duplicate slugs, >200 categories or finite quota sums above event
+capacity. The historical immediate valid unique events_slug_key index is verified
+and reused, not duplicated. Existing locations/admin fields/schema cause STOP,
+never an additional competing location model. Legacy data needing repair requires
+a separate approved change; this migration is not a cleanup mechanism.
+
+PRIVACY AND PUBLIC DATA
+Exactly one reusable public.locations model is added (name/address, city,
+postal_code, country, description, map_url, active, version). These are PUBLIC-SAFE
+venue fields, not private contact or credential storage. Browser SELECT is allowed
+only while a published event references the location. Unused/draft-only locations
+are invisible; no new browser write policy exists. Sold-out references do not
+broaden the existing published-only public-event semantics.
+
+organizer_notes lives only in nod_admin_private.event_details, never public.events.
+The private schema, its table and all helpers are denied to PUBLIC, anon,
+authenticated AND direct service-role access. SECDEF public entrypoints are the
+only service path. New public event fields are location_id, event_type,
+registration_opens_at, registration_closes_at and version; ticket_types gains
+version. No migration DML changes existing venue snapshots or writes admin rows.
+A future explicit event save copies the chosen location's current name/address.
+Unmanaged legacy snapshots survive unrelated saves when both old/new location_id
+are NULL. Explicitly removing a formerly managed location clears its snapshots.
+Editing a location NEVER retroactively updates event snapshots. Deactivating a
+location referenced by published/sold_out events conflicts; first explicitly
+unpublish those events. No delete endpoints exist.
+
+SERVICE CONTRACT / AUTHORIZATION
+All nine public functions return jsonb; all are postgres-owned SECURITY DEFINER
+with empty search_path and qualified application object references. Defaults that
+would grant PUBLIC EXECUTE are revoked before this transaction commits. Only
+service_role receives entrypoint EXECUTE; private helper EXECUTE is revoked even
+from service_role. Postconditions reject PUBLIC, unexpected default function ACLs
+and effective browser execution/private-schema access. Roles are not provisioned.
+
+p_actor_id MUST come from server-side verified existing Supabase Auth getUser,
+never a body ID, email, client metadata, JWT user_metadata role claim, or an
+unverified decode. A service credential is a trusted capability: SQL cannot know
+whether its holder really verified Auth. Keep it server-only. Every RPC, including
+reads and access, rechecks profiles.active AND an existing owner/admin role INSIDE
+its own transaction, holding profile then qualifying role-row FOR SHARE locks
+through completion. An earlier access call is not a write authorization cache.
+Revocation through UPDATE/DELETE waits for these locks; a transaction authorized
+before revocation can complete before the revocation commits. Truncation/direct
+privileged writers require the quiescence/role protections described above.
+
+Entrypoints (parameter names are the transport contract):
+  nod_admin_access(p_actor_id uuid)
+    {authorized:true,contract:'nod-event-admin-v1'}
+  nod_admin_dashboard(p_actor_id uuid)
+    {success:true,counts:{upcoming,draft,published,completed},events:[],warnings:[]}
+    Actual SQL counts; upcoming = future published or sold_out. At most 20 events.
+  nod_admin_events(p_actor_id uuid,p_page integer=1,p_status text='all')
+    {success:true,events:[],page,hasMore}
+  nod_admin_event(p_actor_id uuid,p_event_id uuid)
+    {success:true,event,ticketTypes:[]}; >200 categories conflicts, never truncates.
+  nod_admin_locations(p_actor_id uuid,p_page integer=1)
+    {success:true,locations:[],page,hasMore}
+  nod_admin_registrations(p_actor_id uuid,p_event_id uuid,p_page integer=1)
+    {success:true,registrations:[],page,hasMore}
+  nod_admin_save_event(p_actor_id uuid,p_event_id uuid,p_expected_version integer,
+    p_event jsonb,p_confirm_transition boolean=false) -> {success:true,event}
+  nod_admin_save_location(p_actor_id uuid,p_location_id uuid,
+    p_expected_version integer,p_location jsonb) -> {success:true,location}
+  nod_admin_save_ticket_type(p_actor_id uuid,p_event_id uuid,p_ticket_type_id uuid,
+    p_expected_version integer,p_ticket_type jsonb) -> {success:true,ticketType}
+Create sends NULL ID/version; update sends positive expected version. Payloads
+contain exactly the coordinated snake_case field allowlists in the SQL validators
+and lib/admin-contract.ts, all nullable keys present explicitly. No extra wrapper
+keys, IDs, event reassignment, order actions or privilege fields are accepted in
+payload JSON. Named RPC arguments are not interchangeable camelCase aliases.
+
+SQLSTATE NOD80 = forbidden (403), NOD81 = invalid (400), NOD82 = stale/version,
+slug/quota/state conflict (409), NOD83 = missing (404). Missing/unknown RPC or
+unexpected SQL failures are generic 503 at HTTP; never expose raw diagnostics or
+log private data. PostgREST typed UUID/integer argument errors can occur before
+function execution, so HTTP must validate the wrapper too.
+
+READ PROJECTIONS / BOUNDS
+Event, venue and ticket outputs are explicit allowlists, never raw personal rows.
+Registration output is per order/category, not a player-management endpoint:
+  order_number, category_name, quantity, order_status, inventory_state, payment_state
+No order UUID, customer/holder names/emails, claim/token hash or provider identifier.
+Payment state is payment_review when A09 inventory state demands review, otherwise
+refunded/paid from order status, else unpaid. It is not a provider settlement report.
+Stable registration ordering uses order_number then category UUID internally; the
+UUID is NOT returned. All paged lists accept only integer pages 1..10000, fetch 21,
+return at most 20 with hasMore. Event lists sort starts_at/id; locations name/id.
+Pagination is not a frozen multi-request snapshot; concurrent edits may move rows.
+
+WRITE VALIDATION / PUBLICATION / INVENTORY
+SQL checks JSON object type, exact required keys, 128KiB normalized JSON bound,
+string type/trim/length, boolean types, integer lexical form/int4 bounds, UUID,
+existing enums, timezone-aware finite timestamps, interval ordering and safe URLs.
+The HTTP layer must independently bound original body bytes; JSONB discards raw
+whitespace/duplicate keys. SQL uses conservative HTTPS URLs without credentials,
+query, fragment, percent escapes, backslash or whitespace; public local image paths
+are limited to events/branding/illustrations. Unicode/IPv6/escaped/query-bearing URL
+forms can be rejected even if a browser URL parser accepts them. Map targets must
+be dotted ASCII DNS names (alphabetic-leading final label) or canonical dotted
+IPv4. Reject localhost/local/internal/lan/home/arpa suffixes, single-label hosts,
+IPv6 and numeric aliases (integer, abbreviated, octal and hex). The IPv4 denylist
+matches HTTP: 0/8, 10/8, 127/8, 169.254/16, 172.16/12, 192.168/16,
+100.64/10 and first octet >=224. Ports must be 0..65535. This prevents a direct
+service location save from admitting these HTTP-denied targets and poisoning the
+administration list projection. Image validation is unchanged. These are lexical
+checks, not DNS resolution, a guarantee of public routability or SSRF protection.
+SQL remains deliberately narrower: no query-bearing map URLs, trailing-dot DNS,
+noncanonical public IPv4 or long zero-padded ports; HTTP may accept those forms.
+After existing string trimming, map validation also rejects any hostname label
+beginning xn--, case-insensitively, in the first, intermediate or final position.
+This intentionally excludes valid ACE/Punycode labels too (for example
+xn--bcher-kva.example.org and maps.xn--p1ai); SQL does not implement IDNA decoding.
+Malformed labels such as xn--a.example.org and maps.xn--a must not be saved when
+Node URL rejects them and HTTP input/list projection would return null. The HTTP
+contract is unchanged; normal public DNS/IP targets remain admitted. The regression
+executes this added rejection through the same source-extracted regex guard,
+including mixed-case/trimmed inputs, not a parallel hardcoded host rule.
+Timestamps require seconds and Z or explicit offset; SQL allows 1..6 fractional
+second digits while HTTP allows 1..9. No naive local date or numeric-string coercion.
+All plain text is data, never SQL/HTML. UI must render it as text.
+
+New events are draft only. Published/sold_out saves require future start, a later
+non-null end, nonempty description, an active managed location and at least one
+active positive/unlimited category with a usable sales window (not already ended,
+opens before event start). New/updated event registration windows must be ordered,
+close by event start, and open before event start. Changing away from published or
+to completed requires p_confirm_transition=true. Completed requires a past end;
+completed/cancelled cannot transition to another status. Categories on terminal
+events cannot be edited. Saving an already-past published event requires explicit
+unpublishing/completion rather than bypassing publication guards.
+Event cancellation does not cancel or refund orders and does not stop existing A09 fulfillment.
+It changes event lifecycle state only, not paid-order handling, holds or callback
+semantics. Never present it as an order cancellation/refund or fulfillment kill switch.
+
+registration_opens_at / registration_closes_at are planning only: validated administrative
+metadata in this proposal. A09 remains unchanged and does NOT consult these new
+columns for checkout admission. Do not advertise operational registration-window
+enforcement until separately approved checkout integration and tests provide it.
+
+Event/category writes obtain event FOR UPDATE, then ALL event categories sorted
+by ID FOR UPDATE, matching A09's event -> sorted categories -> orders order. A11
+never mutates or locks orders afterward because it only counts them under that
+shared event barrier. Location SHARE locks follow the event/category barrier;
+location writers take only their location row and never lock event rows. Sampling
+clock_timestamp AFTER locks counts committed quantities plus still-active reserved
+holds exactly as A09 does. Refund commitments remain committed, payment_review does
+not invent a hold, and expired reservations are not counted. Reject finite quota
+SUM (including inactive categories) > event capacity; NULL category quota is
+unbounded only within shared event capacity. Reject any event/category stock below
+committed + active holds. Never decrement stock, release holds, reassign/delete
+categories or edit orders. Version counters increment only after expected-version
+comparison under the lock, with int4 exhaustion a conflict; slug races rely on the
+existing immediate DB unique index. A raised error rolls back the entire RPC,
+including proposed parent changes and private notes.
+
+FUTURE ACCEPTANCE — BLOCKED UNTIL SEPARATELY APPROVED
+Use only an isolated, disposable target with synthetic records. Compile migration
+and every RPC; exercise all nine exact responses and every input type/boundary.
+Verify A04 claim isolation and A09 fulfillment/draft/cancellation are unchanged.
+Test effective anon/authenticated/service ACLs, PUBLIC/default/inherited grants,
+private schema exposure and every public draft/location/organizer-note leakage
+path. Test wrong actor, inactive profile, finance/editor/no role, spoofed email or
+metadata, revocation before/during an RPC, and profile/role deletion serialization.
+Race stale edits, same slug creation, category stock reductions versus draft and
+callback, quota changes, expired-hold boundary after lock waits, publication versus
+location deactivation, last-active-category deactivation, event capacity changes,
+transaction rollback and concurrent service writers. Reject REPEATABLE READ and
+SERIALIZABLE rather than relying on stale inventory snapshots. Test deadlocks and
+HTTP uncertainty handling; do not auto-retry a user write after an uncertain result.
+Existing static assertions cannot establish any of these runtime outcomes.
+
+CONSERVATIVE rollback / DEACTIVATION PLAN (NOT EXECUTED)
+If A11 has never been applied, leave the proposal unapplied and keep production
+writes disabled. If a future isolated attempt fails before COMMIT, transaction
+rollback should preserve prior state, but prove this on that isolated target.
+After any future approved deployment, first disable administration routes/writes
+and explicitly revoke service EXECUTE on the nine A11 public entrypoints in a
+separate reviewed maintenance change. Quiesce in-flight requests and verify no
+alternate writers. Retain new columns, location references, versions and private
+notes until dependencies, backups, retention and restore procedures are reviewed.
+Do NOT DROP ... CASCADE, delete venue/note rows, reset versions, revert slugs,
+reassign tickets, release commitments, or restore old broad write grants as an
+emergency rollback. Do not roll back A04 ownership isolation or A09 inventory,
+idempotency, callback/payment-review, refund or cancellation semantics. Keep A10
+production guards and A11 NODE_ENV production write denial. Any physical schema
+removal or data restoration needs separate authorization and isolated recovery
+verification; this document supplies no destructive down migration.
