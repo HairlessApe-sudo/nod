@@ -9,7 +9,8 @@
     "lint": "eslint",
     "test": "node --test",
     "typecheck": "tsc --noEmit --incremental false",
-    "test:local:check": "node scripts/run-local-ownership-tests.mjs --check"
+    "test:local:check": "node scripts/run-local-ownership-tests.mjs --check",
+    "test:db": "node --test --test-concurrency=1 \"tests/db/*.test.mjs\""
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.117.2",
@@ -24,6 +25,7 @@
     "@types/react-dom": "^19",
     "eslint": "^9",
     "eslint-config-next": "16.3.8",
+    "pg": "^8.23.1",
     "tailwindcss": "^4",
     "typescript": "^5"
   }
