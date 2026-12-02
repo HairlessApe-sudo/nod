@@ -34,7 +34,9 @@ function TicketQr({ token, number }: { token: string; number: number }) {
     QRCode.toDataURL(payload, { errorCorrectionLevel: "M", margin: 2, width: 240 }).then(url => { if (live) setSrc(url); }).catch(() => { if (live) setSrc(null); });
     return () => { live = false; };
   }, [token]);
-  return src ? <figure className="w-fit rounded-xl bg-white p-2">{/* eslint-disable-next-line @next/next/no-img-element -- local data URL */}<img src={src} width={240} height={240} alt={`Check-in QR code for ticket ${number}`} /><figcaption className="text-center text-sm text-zinc-900">Ticket #{number}</figcaption></figure> : null;
+  return src ? <figure className="w-fit rounded-xl bg-white p-2">
+    {/* eslint-disable-next-line @next/next/no-img-element -- locally generated data URL; next/image adds nothing */}
+    <img src={src} width={240} height={240} alt={`Check-in QR code for ticket ${number}`} /><figcaption className="text-center text-sm text-zinc-900">Ticket #{number}</figcaption></figure> : null;
 }
 
 function ParticipantForm({ ticket, onSaved }: { ticket: PortalTicket; onSaved: () => void }) {
