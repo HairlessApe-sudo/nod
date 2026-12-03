@@ -5,7 +5,7 @@ import { loadTsModule } from './helpers/load-ts-module.mjs';
 const EVENT='10000000-0000-4000-8000-000000000001', TYPE='20000000-0000-4000-8000-000000000001';
 const ORDER='30000000-0000-4000-8000-000000000001', KEY='50000000-0000-4000-8000-000000000001';
 const env={NODE_ENV:'development',TICKET_CLAIM_ENCRYPTION_KEY:Buffer.alloc(32,19).toString('base64')};
-const valid=()=>({eventId:EVENT,customerEmail:'buyer@example.invalid',items:[{ticketTypeId:TYPE,quantity:1}],holders:[{firstName:'Synthetic',lastName:'Player'}]});
+const valid=()=>({eventId:EVENT,customerName:'Synthetic Buyer',customerEmail:'buyer@example.invalid',items:[{ticketTypeId:TYPE,quantity:1}],holders:[{firstName:'Synthetic',lastName:'Player'}]});
 const result=(override={})=>({success:true,orderId:ORDER,orderNumber:123,subtotalCents:1200,totalCents:1200,status:'pending',reservationState:'active',reservationExpiresAt:'2030-01-01T00:00:00Z',replayed:false,...override});
 function fixture({error=null,data=result(),proof=true,rpc}={}) {
  const calls=[],issued=[];

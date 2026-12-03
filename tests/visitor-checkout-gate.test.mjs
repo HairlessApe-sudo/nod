@@ -65,6 +65,7 @@ function checkoutForm(props = {}, transport = async url => response(url === '/ap
   }
   function fill() {
     const view = render();
+    nodes(view).find(node => node.type === 'input' && node.props.id === 'purchaser-name').props.onChange({ target: { value: 'Synthetic Purchaser' } });
     nodes(view).find(node => node.type === 'input' && node.props.type === 'email').props.onChange({ target: { value: 'purchaser@example.invalid' } });
     nodes(view).find(node => node.type === 'input' && node.props.type === 'tel').props.onChange({ target: { value: 'synthetic-phone' } });
     nodes(view).find(node => node.type === TicketHolderList).props.onChange(holders);
@@ -111,7 +112,7 @@ test('opt-in simulation is labeled development-only and preserves draft/payment 
   await view.props.onSubmit({ preventDefault() {} });
   assert.deepEqual(form.requests.map(request => request.url), ['/api/orders/context', '/api/orders/draft', '/api/payments/development']);
   assert.deepEqual(JSON.parse(form.requests[1].init.body), {
-    eventId: formProps.eventId, customerEmail: 'purchaser@example.invalid', customerPhone: 'synthetic-phone', items, holders,
+    eventId: formProps.eventId, customerName: 'Synthetic Purchaser', customerEmail: 'purchaser@example.invalid', customerPhone: 'synthetic-phone', items, holders,
   });
   assert.deepEqual(JSON.parse(form.requests[2].init.body), { orderId });
   assert.equal(form.requests[1].init.headers['Idempotency-Key'], attemptKey);

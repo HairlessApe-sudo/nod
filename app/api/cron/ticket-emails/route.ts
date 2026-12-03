@@ -4,11 +4,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { timingSafeEqual } from "crypto";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { decryptClaimEmailPayload } from "@/lib/ticket-claims";
+import { createMailer, mailConfig, type Mailer } from "@/lib/mailer";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
-const RESEND_API_URL = "https://api.resend.com/emails";
 const MAX_BATCHES_PER_RUN = 10;
 const MAX_RETRY_DELAY_MS = 24 * 60 * 60 * 1000;
 
@@ -96,23 +96,31 @@ async function markBatchFailed(
   }
 }
 
-async function processBatch(batch: EmailBatch): Promise<boolean> {
+// SMTP has no idempotency key: a send whose outcome is unknown (or a permanent rejection) is
+// parked and never retried automatically, so nobody receives the same invitation twice.
+// Organisers can always hand out a personal ticket link instead.
+async function parkBatch(batch: EmailBatch, reason: string): Promise<void> {
+  const { error } = await supabaseAdmin
+    .from("ticket_email_batches")
+    .update({
+      status: "failed",
+      processing_started_at: null,
+      next_attempt_at: "infinity",
+      last_error: reason.slice(0, 1000),
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", batch.id)
+    .eq("status", "processing");
+  if (error) console.error("Unable to park email batch:", { batchId: batch.id, error: error.message });
+}
+
+async function processBatch(batch: EmailBatch, mailer: Mailer): Promise<boolean> {
   try {
     if (!batch.encrypted_payload) {
       throw new Error("Email batch has no encrypted payload.");
     }
 
-    const resendApiKey = process.env.RESEND_API_KEY;
-    const fromEmail = process.env.RESEND_FROM_EMAIL;
     const siteUrl = process.env.NEXT_PUBLIC_SITE_URL;
-
-    if (!resendApiKey) {
-      throw new Error("Missing RESEND_API_KEY environment variable.");
-    }
-
-    if (!fromEmail) {
-      throw new Error("Missing RESEND_FROM_EMAIL environment variable.");
-    }
 
     if (!siteUrl) {
       throw new Error("Missing NEXT_PUBLIC_SITE_URL environment variable.");
@@ -189,9 +197,7 @@ async function processBatch(batch: EmailBatch): Promise<boolean> {
       .join("\n\n");
 
     const emailBody = {
-      from: fromEmail,
-      to: [payload.recipientEmail],
-      subject: `Your Nerds of Darts tickets — order #${payload.orderNumber}`,
+      subject: `Your tickets — order #${payload.orderNumber}`,
       html: `
         <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;color:#18181b;line-height:1.6;">
           <h1>Your Nerds of Darts tickets</h1>
@@ -216,40 +222,25 @@ async function processBatch(batch: EmailBatch): Promise<boolean> {
       ].join("\n"),
     };
 
-    const resendResponse = await fetch(RESEND_API_URL, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${resendApiKey}`,
-        "Content-Type": "application/json",
-        "Idempotency-Key": batch.idempotency_key,
-      },
-      body: JSON.stringify(emailBody),
-      cache: "no-store",
-      signal: AbortSignal.timeout(20_000),
+    const result = await mailer.send({
+      kind: "ticket_invitation",
+      to: payload.recipientEmail,
+      subject: emailBody.subject,
+      text: emailBody.text,
+      html: emailBody.html,
+      dedupeKey: batch.idempotency_key,
+      orderNumber: payload.orderNumber,
     });
 
-    const responseText = await resendResponse.text();
-
-    let resendResult: { id?: string; message?: string } = {};
-
-    try {
-      resendResult = responseText
-        ? JSON.parse(responseText)
-        : {};
-    } catch {
-      // The HTTP status below remains the primary failure signal.
+    if (result.status === "failed") {
+      // Certainly not handed over to the mail server: retried with backoff.
+      throw new Error(result.error);
     }
 
-    if (!resendResponse.ok) {
-      throw new Error(
-        `Resend returned HTTP ${resendResponse.status}: ${
-          resendResult.message ?? responseText.slice(0, 500)
-        }`
-      );
-    }
-
-    if (!resendResult.id) {
-      throw new Error("Resend succeeded without returning a message ID.");
+    if (result.status !== "sent") {
+      await parkBatch(batch, `${result.status === "uncertain" ? "UNCERTAIN" : "REJECTED"}: ${result.error}`);
+      console.error("Ticket email not retried", { batchId: batch.id, orderId: batch.order_id, outcome: result.status });
+      return false;
     }
 
     const { data: updatedBatch, error: updateError } =
@@ -257,7 +248,8 @@ async function processBatch(batch: EmailBatch): Promise<boolean> {
         .from("ticket_email_batches")
         .update({
           status: "sent",
-          resend_email_id: resendResult.id,
+          // Legacy column name: holds the SMTP Message-ID of the delivered message.
+          resend_email_id: result.messageId,
           sent_at: new Date().toISOString(),
           encrypted_payload: null,
           processing_started_at: null,
@@ -284,7 +276,7 @@ async function processBatch(batch: EmailBatch): Promise<boolean> {
     console.info("Ticket email sent", {
       batchId: batch.id,
       orderId: batch.order_id,
-      resendEmailId: resendResult.id,
+      messageId: result.messageId,
       ticketCount: payload.tickets.length,
     });
 
@@ -308,7 +300,8 @@ async function processBatch(batch: EmailBatch): Promise<boolean> {
 async function handleRequest(request: NextRequest) {
   try {
     // Real email only when delivery is explicitly enabled and configured (lib/payment-config.ts).
-    if (!emailDeliveryEnabled()) return NextResponse.json(
+    const config = mailConfig();
+    if (!emailDeliveryEnabled() || !config) return NextResponse.json(
       { error: "Email delivery is not enabled." },
       { status: 503, headers: { "Cache-Control": "no-store" } }
     );
@@ -333,13 +326,18 @@ async function handleRequest(request: NextRequest) {
     const batches = (data ?? []) as EmailBatch[];
     let sent = 0;
     let failed = 0;
+    const mailer = createMailer(config);
 
-    for (const batch of batches) {
-      if (await processBatch(batch)) {
-        sent += 1;
-      } else {
-        failed += 1;
+    try {
+      for (const batch of batches) {
+        if (await processBatch(batch, mailer)) {
+          sent += 1;
+        } else {
+          failed += 1;
+        }
       }
+    } finally {
+      mailer.close();
     }
 
     return NextResponse.json({

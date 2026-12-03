@@ -38,6 +38,8 @@ test('real email requires the explicit flag plus provider configuration', () => 
   const { emailDeliveryEnabled: on } = cfg();
   assert.equal(on({}), false);
   assert.equal(on({ NOD_EMAIL_DELIVERY: 'enabled' }), false);
-  assert.equal(on({ RESEND_API_KEY: 'x', RESEND_FROM_EMAIL: 'a@b.c' }), false);
-  assert.equal(on({ NOD_EMAIL_DELIVERY: 'enabled', RESEND_API_KEY: 'x', RESEND_FROM_EMAIL: 'a@b.c' }), true);
+  const smtp = { NOD_SMTP_HOST: 'mail.nerdsofdarts.nl', NOD_SMTP_USER: 'info@nerdsofdarts.nl', NOD_SMTP_PASSWORD: 'synthetic' };
+  assert.equal(on(smtp), false, 'configured but not activated');
+  assert.equal(on({ NOD_EMAIL_DELIVERY: 'enabled', RESEND_API_KEY: 'x', RESEND_FROM_EMAIL: 'a@b.c' }), false, 'Resend is no longer a transport');
+  assert.equal(on({ NOD_EMAIL_DELIVERY: 'enabled', ...smtp }), true);
 });

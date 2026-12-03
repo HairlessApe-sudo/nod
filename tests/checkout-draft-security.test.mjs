@@ -6,7 +6,7 @@ const EVENT='10000000-0000-4000-8000-000000000001';
 const TYPE='20000000-0000-4000-8000-000000000001';
 const ORDER='30000000-0000-4000-8000-000000000001';
 const HOLDER={firstName:'Synthetic',lastName:'Player',email:'player@example.invalid'};
-const valid=()=>({eventId:EVENT,customerEmail:'buyer@example.invalid',items:[{ticketTypeId:TYPE,quantity:1}],holders:[{...HOLDER}]});
+const valid=()=>({eventId:EVENT,customerName:'Synthetic Buyer',customerEmail:'buyer@example.invalid',items:[{ticketTypeId:TYPE,quantity:1}],holders:[{...HOLDER}]});
 function fixture({key=true,rows,fail}={}) {
  const calls=[],issued=[];
  const env={NODE_ENV:'development',TICKET_CLAIM_ENCRYPTION_KEY:key?Buffer.alloc(32,11).toString('base64'):undefined};
@@ -49,7 +49,7 @@ test('invalid holder shape/name is rejected before creating a partial order',asy
 for(const mutate of [
  b=>{b.eventId='bad';}, b=>{b.items=[{ticketTypeId:'bad',quantity:1}];},
  b=>{b.items=[b.items[0],b.items[0]];}, b=>{b.items.push({ticketTypeId:'20000000-0000-4000-8000-000000000002',quantity:20});},
- b=>{b.holders=[];}, b=>{b.customerEmail={email:'spoofed'};}, b=>{b.holders[0].firstName='x'.repeat(129);},
+ b=>{b.holders=[];}, b=>{delete b.customerName;}, b=>{b.customerName='   ';}, b=>{b.customerName='x'.repeat(161);}, b=>{b.customerEmail={email:'spoofed'};}, b=>{b.holders[0].firstName='x'.repeat(129);},
 ])test('unsupported draft combinations fail before I/O',async()=>{
  const f=fixture(),b=valid();mutate(b);assert.equal((await f.POST(f.request(b))).status,400);assert.equal(f.calls.length,0);
 });

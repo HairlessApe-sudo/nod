@@ -64,20 +64,32 @@ function ParticipantForm({ ticket, onSaved }: { ticket: PortalTicket; onSaved: (
 }
 
 export default function TicketPortal() {
-  const [state, setState] = useState<{ status: number; tickets: PortalTicket[] } | null>(null);
+  const [state, setState] = useState<{ status: number; tickets: PortalTicket[]; at: number } | null>(null);
   const [n, setN] = useState(0);
   useEffect(() => {
     let live = true;
-    call("GET").then(r => { if (live) setState({ status: r.status, tickets: r.status === 200 && Array.isArray(r.json?.tickets) ? r.json.tickets : [] }); })
-      .catch(() => { if (live) setState({ status: 503, tickets: [] }); });
+    call("GET").then(r => { if (live) setState({ status: r.status, tickets: r.status === 200 && Array.isArray(r.json?.tickets) ? r.json.tickets : [], at: Date.now() }); })
+      .catch(() => { if (live) setState({ status: 503, tickets: [], at: Date.now() }); });
     return () => { live = false; };
   }, [n]);
   if (!state) return <p role="status">Loading your tickets…</p>;
   if (state.status === 401) return <div className="space-y-3"><p>Sign in to see the tickets you have claimed.</p><Link href="/login" prefetch={false} className="visitor-button">Log in</Link></div>;
   if (state.status !== 200) return <p role="alert">Your tickets cannot be loaded right now. Please try again later.</p>;
   if (!state.tickets.length) return <div className="space-y-3"><p>No claimed tickets yet. Received a ticket link from the person who bought your ticket? Open it to claim your ticket.</p><Link href="/events" prefetch={false} className="visitor-button visitor-button-secondary">See upcoming events</Link></div>;
-  return <div className="space-y-10">{state.tickets.map(t => <article key={t.ticketId} className="space-y-5 rounded-2xl border border-zinc-700 p-5" aria-labelledby={`t-${t.ticketId}`}>
-    <header className="space-y-1"><h2 id={`t-${t.ticketId}`} className="text-2xl font-bold">{t.event.name}</h2>
+  // Upcoming first (soonest first), then past events (most recent first). An event counts as past once it has ended.
+  const now = state.at;
+  const endOf = (t: PortalTicket) => Date.parse(t.event.endsAt ?? t.event.startsAt);
+  const upcoming = state.tickets.filter(t => endOf(t) >= now).sort((a, b) => Date.parse(a.event.startsAt) - Date.parse(b.event.startsAt));
+  const past = state.tickets.filter(t => endOf(t) < now);
+  return <div className="space-y-12">
+    <section aria-labelledby="my-upcoming" className="space-y-6"><h2 id="my-upcoming" className="text-xl font-semibold text-zinc-300">Upcoming events</h2>
+      {upcoming.length ? <div className="space-y-10">{upcoming.map(renderTicket)}</div> : <p>No upcoming events yet. <Link href="/events" prefetch={false} className="underline">See what is planned</Link>.</p>}</section>
+    {past.length > 0 && <section aria-labelledby="my-past" className="space-y-6"><h2 id="my-past" className="text-xl font-semibold text-zinc-300">Past events</h2>
+      <p className="text-sm text-zinc-400">Checked in at {past.filter(t => t.status === "checked_in").length} of {past.length} past {past.length === 1 ? "event ticket" : "event tickets"}.</p>
+      <div className="space-y-10">{past.map(renderTicket)}</div></section>}
+  </div>;
+  function renderTicket(t: PortalTicket) { return <article key={t.ticketId} className="space-y-5 rounded-2xl border border-zinc-700 p-5" aria-labelledby={`t-${t.ticketId}`}>
+    <header className="space-y-1"><h3 id={`t-${t.ticketId}`} className="text-2xl font-bold">{t.event.name}</h3>
       <p>{formatDateTime(t.event.startsAt)}{t.event.location ? ` · ${t.event.location}` : ""}{t.event.address ? `, ${t.event.address}` : ""}</p>
       <p>Ticket #{t.ticketNumber} · {t.ticketType} · {t.status === "checked_in" ? `✓ Checked in ${formatTime(t.checkedInAt)}` : t.event.status === "cancelled" ? "Event cancelled" : "Valid"}</p>
       <p>{t.registrationComplete ? "✓ Registration complete" : "✕ Registration incomplete — please complete your details below."}</p>
@@ -85,5 +97,5 @@ export default function TicketPortal() {
     {t.qrToken && t.event.status !== "cancelled" && <div className="space-y-2"><h3 className="font-semibold">Show this at check-in</h3><TicketQr token={t.qrToken} number={t.ticketNumber} /><p className="text-sm text-zinc-300">The code contains only a random ticket reference, no personal details. Staff can also look up your ticket number.</p></div>}
     {t.schedule.length > 0 && <section className="space-y-2"><h3 className="font-semibold">Programme</h3><ul className="divide-y divide-zinc-800">{t.schedule.map((s, i) => <li key={i} className={`py-2 ${s.forMyTeam ? "font-semibold" : ""}`}><span className="text-zinc-300">{formatDay(s.startsAt)} {formatTime(s.startsAt)}{s.endsAt ? `–${formatTime(s.endsAt)}` : ""}</span> · {s.title}{s.location ? ` · ${s.location}` : ""} {s.forMyTeam ? "(your team)" : s.forEveryone ? "(everyone)" : "(other teams)"}</li>)}</ul></section>}
     {t.editable ? <section className="space-y-2"><h3 className="font-semibold">Your participant details</h3><ParticipantForm ticket={t} onSaved={() => setN(x => x + 1)} /></section> : <p className="text-sm text-zinc-300">Details can no longer be changed for this ticket.</p>}
-  </article>)}</div>;
+  </article>; }
 }

@@ -12,6 +12,7 @@ for (const [route,method] of [['payments/create','POST'],['payments/webhook','PO
    '@/lib/supabase-admin':{supabaseAdmin:{from:forbidden,rpc:forbidden}},
    '@/lib/checkout-access':{checkoutCookieName:()=> 'fixture',verifyCheckoutAccess:()=>true},
    '@/lib/ticket-claims':{encryptClaimEmailPayload:forbidden,generateTicketClaimData:forbidden,decryptClaimEmailPayload:forbidden},
+   nodemailer:{__esModule:true,default:{createTransport:forbidden}},
   },{Buffer,TextDecoder,process:{env:{NODE_ENV:'production',MOLLIE_API_KEY:'synthetic-not-a-key',CRON_SECRET:'synthetic-cron',RESEND_API_KEY:'synthetic-mail',NOD_SITE_URL:'https://nod.example.invalid'}},fetch:forbidden});
   const headers={Origin:'https://nod.example.invalid',Authorization:'Bearer synthetic-cron'};
   if(method==='POST') headers['Content-Type']=route==='payments/webhook'?'application/x-www-form-urlencoded':'application/json';

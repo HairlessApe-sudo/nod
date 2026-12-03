@@ -94,6 +94,10 @@ function LoginContent() {
               />
             </div>
 
+            <p className="-mt-2 text-right text-sm">
+              <Link href="/forgot-password" prefetch={false} className="text-zinc-300 underline">Forgot password?</Link>
+            </p>
+
             {message && (
               <div className="rounded-lg border border-red-900 bg-red-950 p-3 text-sm text-red-300">
                 {message}

@@ -135,7 +135,7 @@ export function OrderDetail({ orderId }: { orderId: string }) {
     <thead><tr>{cols.map(([h]) => <th key={h} scope="col" className="p-2">{h}</th>)}</tr></thead><tbody>{rows.map((r, i) => <tr key={i}>{cols.map(([h, f]) => <td key={h} className={cell}>{f(r)}</td>)}</tr>)}</tbody></table></div>;
   return <section className="space-y-5" aria-label="Order detail">
     <h2 className="text-2xl font-semibold">Order #{String(o.orderNumber)}</h2>
-    <p>{String(o.eventName ?? "")} · {String(o.purchaserEmail)} · created {formatDateTime(o.createdAt)} · paid {formatDateTime(o.paidAt)}</p>
+    <p>{String(o.eventName ?? "")} · {o.purchaserName ? `${String(o.purchaserName)} · ` : ""}{String(o.purchaserEmail)} · created {formatDateTime(o.createdAt)} · paid {formatDateTime(o.paidAt)}</p>
     <p>Status: <strong>{String(o.status)}</strong> · inventory: {String(o.inventoryState)} · total {formatEuro(Number(o.totalCents))} (subtotal {formatEuro(Number(o.subtotalCents))}, fees {formatEuro(Number(o.feeCents))}, discount {formatEuro(Number(o.discountCents))})</p>
     {o.warnings.length > 0 && <div role="alert" className="rounded-lg border border-amber-500 p-3"><ul>{o.warnings.map(w => <li key={w}>⚠ {WARNING_TEXT[w] ?? w}</li>)}</ul>
       <p className="mt-2 text-sm">Financial history cannot be edited here. Resolve the payment with the provider (refund or confirm capacity), then record the outcome through an approved reconciliation procedure. Marking unpaid orders as paid is intentionally not possible.</p></div>}

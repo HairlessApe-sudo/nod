@@ -5,10 +5,12 @@ import { loadTsModule } from './helpers/load-ts-module.mjs';
 
 const TOKEN = 'ab'.repeat(32);
 const J = v => JSON.parse(JSON.stringify(v));
-function load(path, { data = { success: true, ticket: { ticketNumber: 1 } }, error = null, env = {} } = {}) {
+function load(path, { data = { success: true, ticket: { ticketNumber: 1 } }, error = null, env = {}, sendMail } = {}) {
   const calls = [];
   const supabaseAdmin = { rpc: async (name, args) => { calls.push({ name, args }); return { data: typeof data === 'function' ? data(name) : data, error }; }, from() { throw new Error('no direct table access'); } };
-  const mocks = { 'node:crypto': crypto, 'server-only': {}, 'next/server': { NextResponse: { json: (b, o) => Response.json(b, o) } }, '@/lib/supabase-admin': { supabaseAdmin } };
+  const transport = { sendMail: async msg => { calls.push({ smtp: msg }); return sendMail ? sendMail(msg) : { accepted: [msg.to], messageId: msg.messageId }; }, close() { calls.push('smtp-closed'); } };
+  const nodemailer = { __esModule: true, default: { createTransport: options => { calls.push({ transport: options }); return transport; } } };
+  const mocks = { 'node:crypto': crypto, 'server-only': {}, nodemailer, 'next/server': { NextResponse: { json: (b, o) => Response.json(b, o) } }, '@/lib/supabase-admin': { supabaseAdmin } };
   return { module: loadTsModule(path, mocks, { Buffer, TextDecoder, process: { env }, fetch: async () => { calls.push('fetch'); return new Response('{}', { status: 200 }); } }).module, calls };
 }
 const post = (url, body, origin = 'https://nod.example.invalid', headers = {}) => new Request(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(origin ? { Origin: origin } : {}), ...headers }, body: JSON.stringify(body) });
@@ -53,23 +55,32 @@ test('notification cron requires the secret and, while delivery is disabled, hol
   assert.equal((await none.module.GET(new Request('https://n/api/cron/notifications', { headers: { Authorization: 'Bearer ' } }))).status, 401);
 });
 
+const SMTP = { NOD_EMAIL_DELIVERY: 'enabled', NOD_SMTP_HOST: 'mail.nerdsofdarts.nl', NOD_SMTP_PORT: '465', NOD_SMTP_SECURE: 'true', NOD_SMTP_USER: 'info@nerdsofdarts.nl', NOD_SMTP_PASSWORD: 'synthetic-not-real' };
+
 test('notification cron with delivery enabled but no site URL still holds messages', async () => {
   const secret = 'x'.repeat(32);
-  const f = load('app/api/cron/notifications/route.ts', { data: { success: true, pending: 1, queued: 0, tickets: 0 },
-    env: { CRON_SECRET: secret, NOD_EMAIL_DELIVERY: 'enabled', RESEND_API_KEY: 're_test_synthetic', RESEND_FROM_EMAIL: 'nod@example.invalid' } });
+  const f = load('app/api/cron/notifications/route.ts', { data: { success: true, pending: 1, queued: 0, tickets: 0 }, env: { CRON_SECRET: secret, ...SMTP } });
   const body = await (await f.module.GET(new Request('https://n/api/cron/notifications', { headers: { Authorization: `Bearer ${secret}` } }))).json();
   assert.equal(body.delivery, 'disabled');
-  assert.ok(!f.calls.includes('fetch') && !f.calls.some(c => c.name === 'nod_claim_outbox'));
+  assert.ok(!f.calls.some(c => c.smtp || c.transport) && !f.calls.some(c => c.name === 'nod_claim_outbox'));
 });
 
-test('notification cron with delivery explicitly enabled claims re-validated messages and uses the dedupe key as idempotency key', async () => {
+test('notification cron with SMTP enabled sends from info@, records each outcome and never resends an uncertain one', async () => {
   const secret = 'x'.repeat(32);
-  const data = name => name === 'nod_claim_outbox' ? { success: true, messages: [{ id: 7, kind: 'event_update', to: 'p@example.invalid', payload: { eventName: 'Test', message: 'Hi' }, ticketId: null, dedupeKey: 'event_update:k' }] } : { success: true, queued: 0, tickets: 0 };
-  const f = load('app/api/cron/notifications/route.ts', { data,
-    env: { CRON_SECRET: secret, NEXT_PUBLIC_SITE_URL: 'https://nod.example', NOD_EMAIL_DELIVERY: 'enabled', RESEND_API_KEY: 're_test_synthetic', RESEND_FROM_EMAIL: 'nod@example.invalid' } });
+  const messages = [7, 8, 9].map(id => ({ id, kind: 'event_update', to: `p${id}@example.invalid`, payload: { eventName: 'Test', eventSlug: 'test-battle', message: 'Hi' }, ticketId: null, dedupeKey: `event_update:k${id}` }));
+  const data = name => name === 'nod_claim_outbox' ? { success: true, messages } : { success: true, queued: 0, tickets: 0 };
+  const outcomes = { 'p8@example.invalid': Object.assign(new Error('x'), { code: 'ETIMEDOUT', command: 'DATA' }), 'p9@example.invalid': Object.assign(new Error('x'), { code: 'EENVELOPE', command: 'RCPT TO', responseCode: 550 }) };
+  const f = load('app/api/cron/notifications/route.ts', { data, env: { CRON_SECRET: secret, NEXT_PUBLIC_SITE_URL: 'https://nod.example', ...SMTP },
+    sendMail: msg => { if (outcomes[msg.to]) throw outcomes[msg.to]; return { accepted: [msg.to], messageId: msg.messageId }; } });
   const body = await (await f.module.GET(new Request('https://n/api/cron/notifications', { headers: { Authorization: `Bearer ${secret}` } }))).json();
-  assert.deepEqual([body.delivery, body.sent], ['enabled', 1]);
-  assert.ok(f.calls.some(c => c.name === 'nod_finish_outbox' && c.args.p_id === 7 && c.args.p_status === 'sent'));
+  assert.deepEqual([body.delivery, body.sent, body.uncertain, body.rejected], ['enabled', 1, 1, 1]);
+  const finish = Object.fromEntries(f.calls.filter(c => c.name === 'nod_finish_outbox').map(c => [c.args.p_id, c.args.p_status]));
+  assert.deepEqual(finish, { 7: 'sent', 8: 'uncertain', 9: 'rejected' });
+  const sent = f.calls.find(c => c.smtp).smtp;
+  assert.equal(sent.from, 'Nerds of Darts <info@nerdsofdarts.nl>'); assert.equal(sent.replyTo, 'events@nerdsofdarts.nl');
+  assert.equal(sent.headers['X-NOD-Event'], 'test-battle'); assert.match(sent.subject, /^\[Nerds of Darts\] /);
+  assert.equal(f.calls.find(c => c.transport).transport.secure, true);
+  assert.ok(f.calls.includes('smtp-closed'));
   assert.ok(!f.calls.some(c => c.name === 'nod_sweep_outbox'), 'claim performs its own sweep in the database');
 });
 

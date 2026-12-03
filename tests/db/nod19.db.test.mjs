@@ -244,6 +244,27 @@ test('SMTP delivery outcomes: known failures retry, unknown outcomes are never r
   await assert.rejects(rpc('nod_finish_outbox', a.id, 'pending', null), code('NOD81'));
 });
 
+test('purchaser name is stored and shown to organisers; older clients without it still work', { skip }, async () => {
+  const e = await seedEvent(db.pool, { types: [{ name: 'P', price: 1000, qty: 10 }] });
+  const withName = await draft(db.pool, e.eventId, [{ ticketTypeId: e.ticketTypes[0], quantity: 1 }], { name: '  Synthetic Buyer ' });
+  const without = await draft(db.pool, e.eventId, [{ ticketTypeId: e.ticketTypes[0], quantity: 1 }]);
+  const { rows } = await db.pool.query('SELECT id, customer_name FROM public.orders WHERE id = ANY($1)', [[withName.orderId, without.orderId]]);
+  assert.deepEqual(Object.fromEntries(rows.map(r => [r.id, r.customer_name])), { [withName.orderId]: 'Synthetic Buyer', [without.orderId]: null });
+  assert.equal((await rpc('nod_ops_order', organiser, withName.orderId)).order.purchaserName, 'Synthetic Buyer');
+  await assert.rejects(draft(db.pool, e.eventId, [{ ticketTypeId: e.ticketTypes[0], quantity: 1 }], { name: '   ' }), code('NOD90'));
+});
+
+test('ticket invitation emails: a send stuck mid-flight is parked as uncertain, never re-claimed', { skip }, async () => {
+  const { rows: [o] } = await db.pool.query('SELECT id FROM public.orders LIMIT 1');
+  const { rows: [b] } = await db.pool.query(`INSERT INTO public.ticket_email_batches(order_id, recipient_email, status, encrypted_payload, idempotency_key, processing_started_at, attempt_count)
+    VALUES ($1, 'buyer@example.invalid', 'processing', 'synthetic-ciphertext', 'synthetic-key-' || gen_random_uuid(), now() - interval '11 minutes', 1)
+    ON CONFLICT (order_id) DO UPDATE SET status = 'processing', processing_started_at = now() - interval '11 minutes' RETURNING id`, [o.id]);
+  const claimed = await serviceCall(db.pool, 'SELECT id FROM public.claim_ticket_email_batches(25)');
+  assert.equal(claimed.rows.some(r => r.id === b.id), false, 'not re-sent');
+  const { rows: [after] } = await db.pool.query(`SELECT status, next_attempt_at = 'infinity' parked, last_error FROM public.ticket_email_batches WHERE id = $1`, [b.id]);
+  assert.equal(after.status, 'failed'); assert.equal(after.parked, true); assert.match(after.last_error, /^UNCERTAIN/);
+});
+
 // Runs last: it moves the sweep clock forward, which expires other events' queued messages too.
 test('notifications are held while delivery is off and expire or cancel once outdated, never sent stale', { skip }, async () => {
   const e = await seedEvent(db.pool, { startsInDays: 10, types: [{ name: 'P', price: 2000, qty: 10 }] });

@@ -642,6 +642,210 @@ BEGIN
     'emailsUncertain', (SELECT COUNT(*) FROM nod_ops_private.email_outbox x WHERE x.status = 'uncertain'));
 END $fn$;
 
+-- =====================================================================================
+-- 11. Purchaser name (owner registration policy, 2026-12-03): purchaser name and email are
+--     mandatory on the website; every player needs a name; player emails stay optional.
+--     The column and request key are optional at database level so that older clients (the
+--     previous production deployment, kept as rollback target) continue to work unchanged.
+--     create_checkout_draft is otherwise identical to A09 (same signature, owner and grants).
+-- =====================================================================================
+ALTER TABLE public.orders ADD COLUMN customer_name text
+  CHECK (customer_name IS NULL OR pg_catalog.char_length(customer_name) BETWEEN 1 AND 160);
+CREATE OR REPLACE FUNCTION public.create_checkout_draft(p_scope_hash text, p_key_hash text, p_payload_hash text,
+  p_request jsonb, p_reservation_seconds integer DEFAULT 900)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
+DECLARE
+  v_uuid_pattern constant text := '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$';
+  v_event uuid; v_event_row public.events%ROWTYPE; v_item jsonb; v_holder jsonb;
+  v_type public.ticket_types%ROWTYPE; v_key nod_checkout_private.draft_keys%ROWTYPE;
+  v_order uuid; v_item_id uuid; v_quantity integer := 0; v_q integer; v_pos integer := 0;
+  v_subtotal bigint := 0; v_at timestamptz; v_email text; v_phone text; v_i integer; v_name text;
+BEGIN
+  -- Locking an unchanged event row does not refresh REPEATABLE READ snapshots.
+  -- Reject them rather than trusting a count that can miss a committed rival.
+  IF pg_catalog.current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION USING ERRCODE = 'NOD90', MESSAGE = 'Unsupported checkout transaction.';
+  END IF;
+  -- The HTTP boundary MUST also bound ORIGINAL body bytes before JSON parsing:
+  -- JSONB cannot retain discarded whitespace/duplicate keys from a raw body.
+  IF p_request IS NULL OR pg_catalog.octet_length(p_request::text) > 131072
+     OR p_scope_hash IS NULL OR p_scope_hash !~ '^[0-9a-f]{64}$'
+     OR p_key_hash IS NULL OR p_key_hash !~ '^[0-9a-f]{64}$'
+     OR p_payload_hash IS NULL OR p_payload_hash !~ '^[0-9a-f]{64}$'
+     OR p_reservation_seconds IS NULL OR p_reservation_seconds NOT BETWEEN 60 AND 1800 THEN
+    RAISE EXCEPTION USING ERRCODE = 'NOD90', MESSAGE = 'Invalid checkout request.';
+  END IF;
+  IF pg_catalog.jsonb_typeof(p_request) IS DISTINCT FROM 'object'
+     OR (p_request - ARRAY['eventId','customerName','customerEmail','customerPhone','items','holders']) <> '{}'::jsonb
+     OR pg_catalog.jsonb_typeof(p_request->'eventId') IS DISTINCT FROM 'string'
+     OR (p_request->>'eventId') !~ v_uuid_pattern
+     OR pg_catalog.jsonb_typeof(p_request->'items') IS DISTINCT FROM 'array'
+     OR pg_catalog.jsonb_typeof(p_request->'holders') IS DISTINCT FROM 'array' THEN
+    RAISE EXCEPTION USING ERRCODE = 'NOD90', MESSAGE = 'Invalid checkout request.';
+  END IF;
+  IF pg_catalog.jsonb_array_length(p_request->'items') NOT BETWEEN 1 AND 20 THEN
+    RAISE EXCEPTION USING ERRCODE = 'NOD90', MESSAGE = 'Invalid checkout request.';
+  END IF;
+  v_event := (p_request->>'eventId')::uuid;
+  v_email := nod_checkout_private.checked_text(p_request->'customerEmail',254,true,true);
+  v_phone := nod_checkout_private.checked_text(p_request->'customerPhone',32,false);
+  -- NOD-19: purchaser name (optional here so older clients keep working; the website requires it).
+  IF p_request ? 'customerName' THEN v_name := nod_checkout_private.checked_text(p_request->'customerName',160,true); END IF;
+  FOR v_item IN SELECT i.value FROM pg_catalog.jsonb_array_elements(p_request->'items') AS i(value) LOOP
+    IF pg_catalog.jsonb_typeof(v_item) IS DISTINCT FROM 'object'
+       OR (v_item - ARRAY['ticketTypeId','quantity']) <> '{}'::jsonb
+       OR pg_catalog.jsonb_typeof(v_item->'ticketTypeId') IS DISTINCT FROM 'string'
+       OR (v_item->>'ticketTypeId') !~ v_uuid_pattern
+       OR pg_catalog.jsonb_typeof(v_item->'quantity') IS DISTINCT FROM 'number'
+       OR (v_item->>'quantity') !~ '^([1-9]|1[0-9]|20)$' THEN
+      RAISE EXCEPTION USING ERRCODE = 'NOD90', MESSAGE = 'Invalid checkout request.';
+    END IF;
+    v_quantity := v_quantity + (v_item->>'quantity')::integer;
+  END LOOP;
+  IF v_quantity > 20 OR pg_catalog.jsonb_array_length(p_request->'holders') <> v_quantity
+     OR (SELECT COUNT(DISTINCT (i.value->>'ticketTypeId')::uuid)
+         FROM pg_catalog.jsonb_array_elements(p_request->'items') AS i(value))
+        <> pg_catalog.jsonb_array_length(p_request->'items') THEN
+    RAISE EXCEPTION USING ERRCODE = 'NOD90', MESSAGE = 'Invalid checkout request.';
+  END IF;
+  FOR v_holder IN SELECT h.value FROM pg_catalog.jsonb_array_elements(p_request->'holders') AS h(value) LOOP
+    IF pg_catalog.jsonb_typeof(v_holder) IS DISTINCT FROM 'object'
+       OR (v_holder - ARRAY['firstName','lastName','email','phone','dietaryRequirements','isPurchaser']) <> '{}'::jsonb
+       OR pg_catalog.jsonb_typeof(v_holder->'isPurchaser') IS DISTINCT FROM 'boolean' THEN
+      RAISE EXCEPTION USING ERRCODE = 'NOD90', MESSAGE = 'Invalid checkout request.';
+    END IF;
+    PERFORM nod_checkout_private.checked_text(v_holder->'firstName',128,true);
+    PERFORM nod_checkout_private.checked_text(v_holder->'lastName',128,true);
+    PERFORM nod_checkout_private.checked_text(v_holder->'email',254,false,true);
+    PERFORM nod_checkout_private.checked_text(v_holder->'phone',32,false);
+    PERFORM nod_checkout_private.checked_text(v_holder->'dietaryRequirements',1000,false);
+  END LOOP;
+  -- Hash collision only over-serializes; the exact UNIQUE key remains authoritative.
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(p_scope_hash || p_key_hash, 0));
+  SELECT k.* INTO v_key FROM nod_checkout_private.draft_keys AS k
+    WHERE k.scope_hash = p_scope_hash AND k.key_hash = p_key_hash;
+  IF FOUND THEN
+    IF v_key.payload_hash <> p_payload_hash THEN
+      RAISE EXCEPTION USING ERRCODE = 'NOD92', MESSAGE = 'Checkout retry conflict.';
+    END IF;
+    IF pg_catalog.clock_timestamp() >= v_key.retry_until THEN
+      RAISE EXCEPTION USING ERRCODE = 'NOD93', MESSAGE = 'Checkout retry expired.';
+    END IF;
+    PERFORM nod_checkout_private.lock_order(v_key.order_id);
+    -- Lock waits must not extend the retry window.
+    IF pg_catalog.clock_timestamp() >= v_key.retry_until THEN
+      RAISE EXCEPTION USING ERRCODE = 'NOD93', MESSAGE = 'Checkout retry expired.';
+    END IF;
+    RETURN nod_checkout_private.draft_result(v_key.order_id, true);
+  END IF;
+  SELECT e.* INTO v_event_row FROM public.events AS e WHERE e.id = v_event FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION USING ERRCODE = 'NOD91', MESSAGE = 'Checkout unavailable.'; END IF;
+  PERFORM tt.id FROM public.ticket_types AS tt WHERE tt.event_id = v_event ORDER BY tt.id FOR UPDATE;
+  v_at := pg_catalog.clock_timestamp();
+  IF v_event_row.status::text <> 'published' OR NOT pg_catalog.isfinite(v_event_row.starts_at) OR v_event_row.starts_at <= v_at
+     OR v_event_row.capacity < 1 THEN
+    RAISE EXCEPTION USING ERRCODE = 'NOD91', MESSAGE = 'Checkout unavailable.';
+  END IF;
+  FOR v_item IN SELECT i.value FROM pg_catalog.jsonb_array_elements(p_request->'items') AS i(value) LOOP
+    SELECT tt.* INTO v_type FROM public.ticket_types AS tt
+      WHERE tt.id = (v_item->>'ticketTypeId')::uuid AND tt.event_id = v_event;
+    IF NOT FOUND OR NOT v_type.active OR v_type.price_cents < 0 OR v_type.quantity_available < 0
+       OR (v_type.sales_start IS NOT NULL AND (NOT pg_catalog.isfinite(v_type.sales_start) OR v_type.sales_start > v_at))
+       OR (v_type.sales_end IS NOT NULL AND (NOT pg_catalog.isfinite(v_type.sales_end) OR v_type.sales_end <= v_at))
+       OR (v_type.sales_start IS NOT NULL AND v_type.sales_end IS NOT NULL AND v_type.sales_start >= v_type.sales_end) THEN
+      RAISE EXCEPTION USING ERRCODE = 'NOD91', MESSAGE = 'Checkout unavailable.';
+    END IF;
+    v_subtotal := v_subtotal + v_type.price_cents::bigint * (v_item->>'quantity')::integer;
+  END LOOP;
+  IF v_subtotal > 2147483647 OR NOT nod_checkout_private.capacity_fits(v_event,p_request->'items',NULL,v_at) THEN
+    RAISE EXCEPTION USING ERRCODE = 'NOD91', MESSAGE = 'Checkout unavailable.';
+  END IF;
+  INSERT INTO public.orders(status,currency,subtotal_cents,payment_fee_cents,discount_cents,total_cents,
+    customer_email,customer_phone,expires_at,inventory_event_id,inventory_state,customer_name)
+  VALUES ('pending','EUR',v_subtotal::integer,0,0,v_subtotal::integer,v_email,NULLIF(v_phone,''),
+    v_at + pg_catalog.make_interval(secs => p_reservation_seconds),v_event,'reserved',v_name) RETURNING id INTO v_order;
+  -- Preserve request item order for deterministic per-item sequential holders.
+  FOR v_item IN SELECT i.value FROM pg_catalog.jsonb_array_elements(p_request->'items') WITH ORDINALITY AS i(value,n) ORDER BY i.n LOOP
+    v_q := (v_item->>'quantity')::integer;
+    INSERT INTO public.order_items(order_id,ticket_type_id,quantity,unit_price_cents)
+      SELECT v_order,tt.id,v_q,tt.price_cents FROM public.ticket_types AS tt
+      WHERE tt.id = (v_item->>'ticketTypeId')::uuid RETURNING id INTO v_item_id;
+    FOR v_i IN 1..v_q LOOP
+      v_holder := p_request->'holders'->v_pos;
+      v_pos := v_pos + 1;
+      INSERT INTO public.order_holders(order_id,order_item_id,sequence_number,first_name,last_name,email,phone,dietary_requirements,is_purchaser)
+      VALUES (v_order,v_item_id,v_pos,
+        nod_checkout_private.checked_text(v_holder->'firstName',128,true),
+        nod_checkout_private.checked_text(v_holder->'lastName',128,true),
+        NULLIF(nod_checkout_private.checked_text(v_holder->'email',254,false,true),''),
+        NULLIF(nod_checkout_private.checked_text(v_holder->'phone',32,false),''),
+        COALESCE(NULLIF(nod_checkout_private.checked_text(v_holder->'dietaryRequirements',1000,false),''),'No restrictions'),
+        (v_holder->>'isPurchaser')::boolean);
+    END LOOP;
+  END LOOP;
+  INSERT INTO nod_checkout_private.draft_keys(scope_hash,key_hash,payload_hash,order_id,created_at,retry_until)
+    VALUES(p_scope_hash,p_key_hash,p_payload_hash,v_order,v_at,v_at + interval '24 hours');
+  RETURN nod_checkout_private.draft_result(v_order, false);
+END;
+$fn$;
+
+-- Organisers see the purchaser name in the order detail (otherwise identical to event_operations).
+CREATE OR REPLACE FUNCTION public.nod_ops_order(p_actor_id uuid, p_order_id uuid)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
+DECLARE o public.orders%ROWTYPE;
+BEGIN
+  PERFORM nod_ops_private.authorize(p_actor_id, 'orders.read');
+  SELECT x.* INTO o FROM public.orders x WHERE x.id = p_order_id;
+  IF NOT FOUND THEN RAISE EXCEPTION USING ERRCODE='NOD83', MESSAGE='Not found'; END IF;
+  RETURN pg_catalog.jsonb_build_object('success', true,
+    'order', pg_catalog.jsonb_build_object('id', o.id, 'orderNumber', o.order_number, 'eventId', o.inventory_event_id,
+      'eventName', (SELECT e.name FROM public.events e WHERE e.id = o.inventory_event_id),
+      'purchaserName', o.customer_name, 'purchaserEmail', o.customer_email, 'purchaserPhone', o.customer_phone, 'createdAt', o.created_at, 'paidAt', o.paid_at,
+      'expiresAt', o.expires_at, 'subtotalCents', o.subtotal_cents, 'feeCents', o.payment_fee_cents, 'discountCents', o.discount_cents,
+      'totalCents', o.total_cents, 'currency', o.currency, 'status', o.status, 'inventoryState', o.inventory_state,
+      'review', CASE WHEN o.inventory_review IS NULL THEN NULL ELSE pg_catalog.jsonb_build_object('reason', o.inventory_review->>'reason',
+        'recordedAt', o.inventory_review->>'recordedAt', 'amountCents', o.inventory_review->'amountCents') END,
+      'warnings', nod_ops_private.order_warnings(o)),
+    'items', (SELECT COALESCE(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('ticketType', tt.name, 'quantity', oi.quantity,
+      'unitPriceCents', oi.unit_price_cents) ORDER BY tt.name), '[]'::jsonb)
+      FROM public.order_items oi JOIN public.ticket_types tt ON tt.id = oi.ticket_type_id WHERE oi.order_id = o.id),
+    'payments', (SELECT COALESCE(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('provider', p.provider, 'method', p.method,
+      'reference', CASE WHEN p.provider_payment_id IS NULL THEN NULL ELSE '…' || pg_catalog.right(p.provider_payment_id, 6) END,
+      'status', p.status, 'amountCents', p.amount_cents, 'paidAt', p.paid_at, 'createdAt', p.created_at) ORDER BY p.created_at), '[]'::jsonb)
+      FROM public.payments p WHERE p.order_id = o.id),
+    'holders', (SELECT COALESCE(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('sequence', oh.sequence_number,
+      'name', pg_catalog.concat_ws(' ', oh.first_name, oh.last_name), 'isPurchaser', oh.is_purchaser,
+      'ticketNumber', t.ticket_number, 'ticketStatus', t.status, 'claimed', t.claimed_at IS NOT NULL, 'checkedIn', t.checked_in_at IS NOT NULL)
+      ORDER BY oh.sequence_number), '[]'::jsonb)
+      FROM public.order_holders oh LEFT JOIN public.tickets t ON t.order_holder_id = oh.id WHERE oh.order_id = o.id));
+END $fn$;
+
+-- =====================================================================================
+-- 12. Ticket invitation emails (ticket_email_batches) move from Resend to SMTP. SMTP has no
+--     idempotency key, so a batch stuck in 'processing' (worker stopped mid-send) must not be
+--     re-sent automatically: it is parked as failed with next_attempt_at = 'infinity' and an
+--     'UNCERTAIN:' reason (organisers can issue personal ticket links instead). Due pending
+--     and failed batches are claimed exactly as before.
+-- =====================================================================================
+CREATE OR REPLACE FUNCTION public.claim_ticket_email_batches(p_limit integer DEFAULT 10)
+RETURNS SETOF public.ticket_email_batches LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
+BEGIN
+  UPDATE public.ticket_email_batches AS b SET status = 'failed', processing_started_at = NULL, next_attempt_at = 'infinity',
+      last_error = 'UNCERTAIN: worker stopped during send; not resent automatically', updated_at = pg_catalog.now()
+    WHERE b.status = 'processing' AND b.processing_started_at < pg_catalog.now() - interval '10 minutes';
+  RETURN QUERY
+  WITH candidates AS (
+    SELECT x.id FROM public.ticket_email_batches AS x
+    WHERE x.status IN ('pending','failed') AND x.next_attempt_at <= pg_catalog.now()
+    ORDER BY x.next_attempt_at, x.created_at
+    LIMIT LEAST(GREATEST(p_limit, 1), 25)
+    FOR UPDATE SKIP LOCKED)
+  UPDATE public.ticket_email_batches AS b SET status = 'processing', processing_started_at = pg_catalog.now(),
+      attempt_count = b.attempt_count + 1, updated_at = pg_catalog.now()
+    FROM candidates AS c WHERE b.id = c.id
+  RETURNING b.*;
+END $fn$;
+
 -- ---------------------------------------------------------------- privileges for NOD-19 functions
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA nod_ops_private FROM PUBLIC, anon, authenticated, service_role;
 DO $grants$

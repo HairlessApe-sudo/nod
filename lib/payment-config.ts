@@ -25,7 +25,8 @@ export function paymentMode(env: Env = process.env): PaymentMode {
 
 export const onlinePaymentsAvailable = (env: Env = process.env) => paymentMode(env).mode !== "disabled";
 
-// Real email is sent only when explicitly enabled AND a provider key and sender are configured.
+// Real email is sent only when explicitly enabled AND the SMTP account is configured.
+// (lib/mailer.ts validates the full SMTP configuration again before any connection.)
 export function emailDeliveryEnabled(env: Env = process.env): boolean {
-  return env.NOD_EMAIL_DELIVERY === "enabled" && !!env.RESEND_API_KEY && !!env.RESEND_FROM_EMAIL;
+  return env.NOD_EMAIL_DELIVERY === "enabled" && !!env.NOD_SMTP_HOST && !!env.NOD_SMTP_USER && !!env.NOD_SMTP_PASSWORD;
 }

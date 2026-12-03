@@ -34,9 +34,10 @@ export async function POST(request: NextRequest) {
     catch { return json({ error: "Invalid checkout input." }, 400); }
     const eventId = body.eventId;
     const items = parseCheckoutItems(body.items);
+    const customerName = boundedText(body.customerName, 160, true);
     const email = boundedText(body.customerEmail, 254, true);
     const customerPhone = boundedText(body.customerPhone, 32);
-    if (!isUuid(eventId) || !items || !email || !validEmail(email) || customerPhone === null) return json({ error: "Invalid checkout input." }, 400);
+    if (!isUuid(eventId) || !items || !customerName || !email || !validEmail(email) || customerPhone === null) return json({ error: "Invalid checkout input." }, 400);
     const customerEmail = email.toLowerCase();
     const totalQuantity = items.reduce((sum, item) => sum + item.quantity, 0);
     if (!Array.isArray(body.holders) || body.holders.length !== totalQuantity) return json({ error: "Invalid player details." }, 400);
@@ -53,7 +54,7 @@ export async function POST(request: NextRequest) {
       holders.push({ firstName, lastName, email: holderEmail.toLowerCase(), phone,
         dietaryRequirements: dietaryRequirements || "No restrictions", isPurchaser: raw.isPurchaser === true });
     }
-    const payload = { eventId, customerEmail, customerPhone, items, holders };
+    const payload = { eventId, customerName, customerEmail, customerPhone, items, holders };
     // UUID spelling does not change logical identity. Holder and category order
     // DOES affect allocation and remains part of the immutable payload digest.
     const hashes = checkoutRequestHashes(scope, idempotencyKey, { ...payload,

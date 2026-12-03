@@ -30,6 +30,9 @@ export default function CheckoutForm({
   subtotalCents,
   developmentSimulationAllowed = false,
 }: Props) {
+  const [customerName, setCustomerName] =
+    useState("");
+
   const [customerEmail, setCustomerEmail] =
     useState("");
 
@@ -79,6 +82,12 @@ export default function CheckoutForm({
     let completed = false;
 
     try {
+      if (!customerName.trim()) {
+        throw new Error(
+          "The purchaser's name is required."
+        );
+      }
+
       if (!customerEmail.trim()) {
         throw new Error(
           "A purchaser email address is required."
@@ -111,6 +120,7 @@ export default function CheckoutForm({
           redirect: "error",
           body: JSON.stringify({
             eventId,
+            customerName,
             customerEmail,
             customerPhone,
             items,
@@ -253,6 +263,25 @@ export default function CheckoutForm({
         </p>
 
         <div className="mt-6 grid gap-5 sm:grid-cols-2">
+          <div className="sm:col-span-2">
+            <label htmlFor="purchaser-name" className="mb-2 block text-sm font-medium">
+              Name *
+            </label>
+
+            <input
+              id="purchaser-name"
+              type="text"
+              required
+              maxLength={160}
+              autoComplete="name"
+              value={customerName}
+              onChange={(event) =>
+                setCustomerName(event.target.value)
+              }
+              className="w-full rounded-lg bg-white px-4 py-3 text-black outline-none"
+            />
+          </div>
+
           <div>
             <label className="mb-2 block text-sm font-medium">
               Email *
