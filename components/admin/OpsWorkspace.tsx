@@ -93,7 +93,7 @@ function Overview({ eventId }: { eventId: string }) {
       ["Awaiting reconciliation", t.inReview], ["Expired reservations", t.expiredHolds], ["Issued tickets", t.issuedTickets], ["Cancelled/refunded tickets", t.cancelledTickets]].map(([label, value]) =>
       <div key={String(label)} className="rounded-lg border border-zinc-700 p-3"><dt className="text-sm text-zinc-300">{label}</dt><dd className="text-2xl font-semibold">{String(value)}</dd></div>)}</dl>
     {data.actions.length > 0 && <div role="alert" className="rounded-lg border border-amber-500 p-3"><h3 className="font-semibold">Follow-up required</h3><ul className="list-disc pl-5">{data.actions.map(a => <li key={a}>{a}</li>)}</ul></div>}
-    <div className="overflow-x-auto"><table className="w-full min-w-[40rem] text-left text-sm"><caption className="sr-only">Ticket types</caption>
+    <div className="relative overflow-x-auto"><table className="w-full min-w-[40rem] text-left text-sm"><caption className="sr-only">Ticket types</caption>
       <thead><tr>{["Ticket type", "Price", "Capacity", "Confirmed", "Pending", "Available", "Review", "Active"].map(h => <th key={h} scope="col" className="p-2">{h}</th>)}</tr></thead>
       <tbody>{data.ticketTypes.map(tt => <tr key={tt.id}>{[tt.name, formatEuro(tt.priceCents), tt.capacity ?? "No type limit", tt.confirmed, tt.pending, tt.available ?? "—", tt.inReview, tt.active ? "Yes" : "No"].map((v, i) => <td key={i} className={cell}>{String(v)}</td>)}</tr>)}</tbody></table></div>
     {!data.ticketTypes.length && <p>No ticket types yet. Add them in the event configuration.</p>}
@@ -113,7 +113,7 @@ function Orders({ eventId }: { eventId: string | null }) {
       <button className={button} type="submit">Search</button>
     </form>
     {loading && <p role="status">Loading orders…</p>}{error && <p role="alert">{error}</p>}
-    {data && <div className="overflow-x-auto"><table className="w-full min-w-[40rem] text-left text-sm"><caption className="sr-only">Orders</caption>
+    {data && <div className="relative overflow-x-auto"><table className="w-full min-w-[40rem] text-left text-sm"><caption className="sr-only">Orders</caption>
       <thead><tr>{["Order", "Event", "Purchaser", "Date", "Tickets", "Amount", "Payment", "Fulfilment", "Warnings"].map(h => <th key={h} scope="col" className="p-2">{h}</th>)}</tr></thead>
       <tbody>{data.orders.map(o => <tr key={o.id}>
         <td className={cell}><Link className="underline" href={`/admin/orders/${o.id}`} prefetch={false}>#{o.orderNumber}</Link></td><td className={cell}>{o.eventName ?? "—"}</td>
@@ -131,7 +131,7 @@ export function OrderDetail({ orderId }: { orderId: string }) {
   if (loading) return <p role="status">Loading order…</p>;
   if (error || !data) return <p role="alert">{error}</p>;
   const o = data.order;
-  const table = (caption: string, rows: Json[], cols: [string, (r: Json) => string][]) => <div className="overflow-x-auto"><table className="w-full min-w-[40rem] text-left text-sm"><caption className="text-left font-semibold">{caption}</caption>
+  const table = (caption: string, rows: Json[], cols: [string, (r: Json) => string][]) => <div className="relative overflow-x-auto"><table className="w-full min-w-[40rem] text-left text-sm"><caption className="text-left font-semibold">{caption}</caption>
     <thead><tr>{cols.map(([h]) => <th key={h} scope="col" className="p-2">{h}</th>)}</tr></thead><tbody>{rows.map((r, i) => <tr key={i}>{cols.map(([h, f]) => <td key={h} className={cell}>{f(r)}</td>)}</tr>)}</tbody></table></div>;
   return <section className="space-y-5" aria-label="Order detail">
     <h2 className="text-2xl font-semibold">Order #{String(o.orderNumber)}</h2>
@@ -184,7 +184,7 @@ function Participants({ eventId, caps }: { eventId: string; caps: string[] }) {
     <Status text={action.message} />
     {diet && <div className="rounded-lg border border-zinc-500 p-3"><h3 className="font-semibold">Dietary requirements — for catering only</h3>{diet.length ? <ul>{diet.map(x => <li key={x.ticketNumber}>#{x.ticketNumber} {x.name}: {x.dietaryRequirements}</li>)}</ul> : <p>No dietary requirements recorded.</p>}<button className={button} type="button" onClick={() => setDiet(null)}>Hide</button></div>}
     {list.loading && <p role="status">Loading participants…</p>}{list.error && <p role="alert">{list.error}</p>}
-    {d && <div className="overflow-x-auto"><table className="w-full min-w-[40rem] text-left text-sm"><caption className="sr-only">Participants</caption>
+    {d && <div className="relative overflow-x-auto"><table className="w-full min-w-[40rem] text-left text-sm"><caption className="sr-only">Participants</caption>
       <thead><tr>{["Ticket", "Name", "Type", "Registration", "Claimed", "Check-in", "Team"].map(h => <th key={h} scope="col" className="p-2">{h}</th>)}</tr></thead>
       <tbody>{d.participants.map(p => <tr key={p.ticketId}><td className={cell}>#{p.ticketNumber}<button type="button" className="ml-2 underline" disabled={action.pending} onClick={async () => { const r = await action.run(() => ops<{ token: string }>(`tickets/${p.ticketId}/link`, {})); if (r) { const url = `${window.location.origin}/ticket#t=${r.token}`; try { await navigator.clipboard.writeText(url); action.run(async () => r, "Personal ticket link copied. Share it only with this player — a new link disables the previous one."); } catch { window.prompt("Personal ticket link (share only with this player):", url); } } }}>Personal link</button></td><td className={cell}>{p.name ?? "Not provided"}</td><td className={cell}>{p.ticketType}</td>
         <td className={cell}>{p.registrationComplete ? "✓ Complete" : "✕ Incomplete"}</td><td className={cell}>{p.claimed ? "Yes" : "No"}</td>
