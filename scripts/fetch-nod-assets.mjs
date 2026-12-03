@@ -9,7 +9,7 @@ import path from "node:path";
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
 const SOURCES = [
-  { id: "banner", file: "nod-banner.jpg", url: "https://nerdsofdarts.nl/wp-content/uploads/2025/05/cropped-NODbanner-scaled-1.jpg", alt: "Nerds of Darts banner" },
+  { id: "banner", file: "nod-banner.jpg", url: "https://nerdsofdarts.nl/wp-content/uploads/2025/05/cropped-NODbanner-scaled-1.jpg", alt: "A Nerds of Darts player aiming a foam blaster from behind a tree" },
   { id: "event-photo", file: "nod-event-photo.jpg", url: "https://nerdsofdarts.nl/wp-content/uploads/2025/03/DSC05735.jpg", fallback: "https://nerdsofdarts.nl/wp-content/uploads/2025/03/DSC05735-1024x683.jpg", alt: "Players in action at a Nerds of Darts foam-dart event" },
 ];
 
