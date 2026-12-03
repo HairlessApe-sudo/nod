@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import type { FormEvent } from "react";
 import { supabase } from "@/lib/supabase";
 import { formatEuro } from "@/lib/money";
@@ -12,14 +13,14 @@ const button = "visitor-button visitor-button-secondary disabled:opacity-50";
 const primary = "visitor-button disabled:opacity-50";
 const cell = "border-t border-zinc-700 p-2 align-top";
 import { OPS_TABS, type OpsTab } from "@/lib/ops-contract";
-const TAB_LABELS: Record<OpsTab, string> = { overview: "Overview", orders: "Orders", participants: "Participants", checkin: "Check-in", teams: "Teams", schedule: "Schedule & games", waitlist: "Waitlist", audit: "History" };
-const TAB_CAPABILITY: Record<OpsTab, string> = { overview: "inventory.read", orders: "orders.read", participants: "participants.read", checkin: "checkin", teams: "participants.read", schedule: "events.read", waitlist: "waitlist.read", audit: "audit.read" };
+const TAB_LABELS: Record<OpsTab, string> = { finance: "Finance",  overview: "Tickets & orders", participants: "Participants", checkin: "Check-in", teams: "Teams", schedule: "Programme & games", waitlist: "Waitlist", audit: "History" };
+const TAB_CAPABILITY: Record<OpsTab, string> = { finance: "orders.read",  overview: "inventory.read", participants: "participants.read", checkin: "checkin", teams: "participants.read", schedule: "events.read", waitlist: "waitlist.read", audit: "audit.read" };
 
 type Json = { [key: string]: unknown };
 type Inventory = { eventName: string; eventStatus: string; startsAt: string; totals: Record<string, number | null>; actions: string[];
   ticketTypes: { id: string; name: string; priceCents: number; capacity: number | null; active: boolean; confirmed: number; pending: number; expiredHolds: number; inReview: number; issuedTickets: number; cancelledTickets: number; available: number | null }[] };
 type OrderRow = { id: string; orderNumber: number; eventName: string | null; purchaserEmail: string; createdAt: string; quantity: number; totalCents: number; status: string; inventoryState: string; paymentStatus: string | null; ticketsIssued: number; cancelled: boolean; warnings: string[] };
-type Participant = { ticketId: string; ticketNumber: number; ticketType: string; name: string | null; status: string; claimed: boolean; registrationComplete: boolean; checkedInAt: string | null; teamId: string | null; teamName: string | null; teamColour: string | null };
+type Participant = { ticketId: string; ticketNumber: number; ticketType: string; name: string | null; status: string; claimed: boolean; registrationComplete: boolean; checkedInAt: string | null; teamId: string | null; teamName: string | null; teamColour: string | null; teamConfirmed?: boolean };
 type Team = { id: string; name: string; colourId: string | null; colourName: string | null; colour: string | null; size: number };
 type Colour = { id: string; name: string; colour: string | null };
 type Entry = { id: string; title: string; description: string | null; startsAt: string; endsAt: string; location: string | null; gameId: string | null; published: boolean; notes: string | null; teamIds: string[] };
@@ -185,7 +186,7 @@ function Participants({ eventId, caps }: { eventId: string; caps: string[] }) {
     {list.loading && <p role="status">Loading participants…</p>}{list.error && <p role="alert">{list.error}</p>}
     {d && <div className="overflow-x-auto"><table className="w-full text-left text-sm"><caption className="sr-only">Participants</caption>
       <thead><tr>{["Ticket", "Name", "Type", "Registration", "Claimed", "Check-in", "Team"].map(h => <th key={h} scope="col" className="p-2">{h}</th>)}</tr></thead>
-      <tbody>{d.participants.map(p => <tr key={p.ticketId}><td className={cell}>#{p.ticketNumber}</td><td className={cell}>{p.name ?? "Not provided"}</td><td className={cell}>{p.ticketType}</td>
+      <tbody>{d.participants.map(p => <tr key={p.ticketId}><td className={cell}>#{p.ticketNumber}<button type="button" className="ml-2 underline" disabled={action.pending} onClick={async () => { const r = await action.run(() => ops<{ token: string }>(`tickets/${p.ticketId}/link`, {})); if (r) { const url = `${window.location.origin}/ticket#t=${r.token}`; try { await navigator.clipboard.writeText(url); action.run(async () => r, "Personal ticket link copied. Share it only with this player — a new link disables the previous one."); } catch { window.prompt("Personal ticket link (share only with this player):", url); } } }}>Personal link</button></td><td className={cell}>{p.name ?? "Not provided"}</td><td className={cell}>{p.ticketType}</td>
         <td className={cell}>{p.registrationComplete ? "✓ Complete" : "✕ Incomplete"}</td><td className={cell}>{p.claimed ? "Yes" : "No"}</td>
         <td className={cell}>{p.checkedInAt ? `✓ ${formatTime(p.checkedInAt)}` : "Not yet"}</td>
         <td className={cell}>{teams.data ? <label><span className="sr-only">Team for ticket {p.ticketNumber}</span><select className={control} disabled={action.pending} value={p.teamId ?? ""} onChange={e => assign(p.ticketId, e.target.value)}><option value="">No team</option>{teams.data.teams.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</select></label> : <Swatch colour={p.teamColour} label={p.teamName} />}</td></tr>)}</tbody></table>
@@ -354,28 +355,147 @@ function Audit({ eventId }: { eventId: string }) {
     <nav aria-label="Pagination" className="flex gap-3"><button type="button" className={button} disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button><button type="button" className={button} disabled={!data.hasMore} onClick={() => setPage(page + 1)}>Next</button></nav></section>;
 }
 
-export default function OpsWorkspace({ eventId, tab, orderId }: { eventId?: string; tab?: OpsTab; orderId?: string }) {
+// ===================================================================================== NOD-19
+function TeamPlanner({ eventId }: { eventId: string }) {
+  const teams = useOps<{ teams: Team[]; unassigned: number }>(`events/${eventId}/teams`);
+  const people = useOps<{ participants: Participant[] }>(`events/${eventId}/participants?page=1&filter=all`);
+  const action = useAction(); const [count, setCount] = useState(4);
+  const reload = () => { teams.reload(); people.reload(); };
+  if (teams.error) return <p role="alert">{teams.error}</p>;
+  if (!teams.data || !people.data) return <p role="status">Loading team planner…</p>;
+  const members = (id: string) => people.data!.participants.filter(p => p.teamId === id);
+  const proposals = people.data.participants.filter(p => p.teamId && !p.teamConfirmed).length;
+  return <section className="space-y-5" aria-label="Team planner">
+    {teams.data.teams.length === 0 && <form className="flex flex-wrap items-end gap-3 rounded-lg border border-zinc-700 p-4" onSubmit={async e => { e.preventDefault(); if (await action.run(() => ops(`events/${eventId}/teams/setup`, { count }), "Teams created.")) reload(); }}>
+      <label className="grid gap-1">Number of teams<select className={control} value={count} onChange={e => setCount(Number(e.target.value))}>{[2, 3, 4, 5, 6, 7, 8].map(n => <option key={n} value={n}>{n}</option>)}</select></label>
+      <button className={primary} type="submit" disabled={action.pending}>Create teams (Red, Yellow, Blue, Green…)</button></form>}
+    <div className="flex flex-wrap gap-2">
+      <button className={primary} type="button" disabled={action.pending || !teams.data.teams.length} onClick={async () => { const r = await action.run(() => ops<{ unassigned: number }>(`events/${eventId}/teams/regenerate`, {})); if (r) { action.run(async () => r, `Proposed teams for ${r.unassigned} players. Move anyone you like, then confirm.`); reload(); } }}>{proposals ? "Regenerate proposal" : "Propose balanced teams"}</button>
+      <button className={button} type="button" disabled={action.pending || !proposals} onClick={async () => { if (await action.run(() => ops(`events/${eventId}/teams/confirm`, {}), "Teams confirmed — players now see their team colour.")) reload(); }}>Confirm teams ({proposals} proposed)</button>
+    </div>
+    <p className="text-sm text-zinc-300">Manual moves (Participants tab) are kept when you regenerate. Players only see their team after you confirm.</p>
+    <Status text={action.message} />
+    <div className="grid gap-4 sm:grid-cols-2">{teams.data.teams.map(t => <div key={t.id} className="rounded-lg border border-zinc-700 p-3">
+      <h3 className="font-semibold"><Swatch colour={t.colour} label={`${t.name} · ${t.size}`} /></h3>
+      <ul className="mt-2 text-sm">{members(t.id).map(p => <li key={p.ticketId}>{p.name ?? `Ticket #${p.ticketNumber}`}{p.teamConfirmed ? "" : " (proposed)"}</li>)}</ul></div>)}</div>
+    <p>{teams.data.unassigned} without a team.</p>
+  </section>;
+}
+
+type Finance = { eventName: string; summary: Record<string, number | boolean>; expenses: { id: string; description: string; date: string; amountCents: number; category: string; estimate: boolean }[];
+  orders: { orderNumber: number; date: string; status: string; state: string; totalCents: number; feeCents: number }[] };
+function FinanceTab({ eventId }: { eventId: string }) {
+  const { data, error, reload } = useOps<Finance>(`events/${eventId}/finance`);
+  const action = useAction();
+  const [x, setX] = useState({ description: "", date: new Date().toISOString().slice(0, 10), amount: "", category: "venue", estimate: false });
+  if (error) return <p role="alert">{error}</p>;
+  if (!data) return <p role="status">Loading finances…</p>;
+  const s = data.summary; const eur = (k: string) => formatEuro(Number(s[k]));
+  function csv() {
+    const esc = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""').replace(/^[=+\-@]/, "'$&")}"`;
+    const money = (c: number) => (c / 100).toFixed(2);
+    const rows = [["Type", "Date", "Reference", "Description/status", "Category", "Amount EUR", "Provider fee EUR", "Estimate"],
+      ...data!.orders.map(o => ["ticket sale", o.date.slice(0, 10), `order ${o.orderNumber}`, o.status, "tickets", money(o.totalCents), money(o.feeCents), "no"]),
+      ...data!.expenses.map(e => ["expense", e.date, "", e.description, e.category, `-${money(e.amountCents)}`, "", e.estimate ? "yes" : "no"])];
+    const url = URL.createObjectURL(new Blob([rows.map(r => r.map(esc).join(",")).join("\r\n")], { type: "text/csv;charset=utf-8" }));
+    const a = document.createElement("a"); a.href = url; a.download = `nod-finance-${eventId.slice(0, 8)}.csv`; a.click(); URL.revokeObjectURL(url);
+  }
+  return <section className="space-y-5" aria-label="Finance">
+    <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">{[["Tickets sold", String(s.ticketsSold)], ["Gross confirmed", eur("grossConfirmedCents")], ["Outstanding (unpaid holds)", eur("outstandingCents")],
+      ["Refunded", eur("refundedCents")], ["Provider fees", eur("providerFeesCents")], ["Net received", eur("netReceivedCents")], ["Expenses", eur("expensesCents")],
+      [s.isEstimate ? "Result (estimate)" : "Result", eur("resultCents")]].map(([l, v]) => <div key={l} className="rounded-lg border border-zinc-700 p-3"><dt className="text-sm text-zinc-300">{l}</dt><dd className="text-xl font-semibold">{v}</dd></div>)}</dl>
+    {Number(s.reviewCents) > 0 && <p role="alert">⚠ {eur("reviewCents")} was paid but could not be turned into tickets — see Tickets &amp; orders → Needs reconciliation.</p>}
+    {s.isEstimate === true && <p className="text-sm text-zinc-300">Includes estimates (estimated expenses or unpaid holds). Confirmed figures are the gross, refunds, fees and non-estimate expenses.</p>}
+    <button className={button} type="button" onClick={csv}>Download CSV for bookkeeping</button>
+    <h3 className="text-lg font-semibold">Expenses</h3>
+    <ul className="divide-y divide-zinc-700">{data.expenses.map(e => <li key={e.id} className="flex flex-wrap items-center justify-between gap-2 py-2"><span>{e.date} · {e.description} · {e.category}{e.estimate ? " (estimate)" : ""}</span>
+      <span className="flex items-center gap-2">{formatEuro(e.amountCents)}<button className={button} type="button" disabled={action.pending} onClick={async () => { if (window.confirm(`Delete “${e.description}”?`) && await action.run(() => ops(`events/${eventId}/expenses/${e.id}/delete`, {}), "Expense deleted.")) reload(); }}>Delete</button></span></li>)}</ul>
+    <form className="grid gap-3 sm:grid-cols-5" onSubmit={async e => { e.preventDefault(); const cents = /^\d+([.,]\d{1,2})?$/.test(x.amount.trim()) ? Math.round(Number(x.amount.trim().replace(",", ".")) * 100) : NaN;
+      if (!Number.isSafeInteger(cents)) { action.run(async () => null, "Enter an amount like 250 or 249.95."); return; }
+      if (await action.run(() => ops(`events/${eventId}/expenses`, { expense: { description: x.description, date: x.date, amountCents: cents, category: x.category, estimate: x.estimate } }), "Expense saved.")) { setX({ ...x, description: "", amount: "" }); reload(); } }}>
+      <label className="grid gap-1 sm:col-span-2">Description<input className={control} required maxLength={200} value={x.description} onChange={e => setX({ ...x, description: e.target.value })} /></label>
+      <label className="grid gap-1">Date<input type="date" className={control} required value={x.date} onChange={e => setX({ ...x, date: e.target.value })} /></label>
+      <label className="grid gap-1">Amount (EUR)<input className={control} inputMode="decimal" required value={x.amount} onChange={e => setX({ ...x, amount: e.target.value })} /></label>
+      <label className="grid gap-1">Category<select className={control} value={x.category} onChange={e => setX({ ...x, category: e.target.value })}>{["venue", "materials", "food", "prizes", "other"].map(c => <option key={c} value={c}>{c}</option>)}</select></label>
+      <label className="flex items-center gap-2"><input type="checkbox" className="h-5 w-5" checked={x.estimate} onChange={e => setX({ ...x, estimate: e.target.checked })} />Estimate (not yet paid)</label>
+      <button className={primary} type="submit" disabled={action.pending}>Add expense</button></form>
+    <Status text={action.message} />
+  </section>;
+}
+
+function EventActions({ eventId }: { eventId: string }) {
+  const router = useRouter();
+  const action = useAction();
+  const [d, setD] = useState({ name: "", slug: "", start: "", end: "" });
+  const [n, setN] = useState({ kind: "event_update", message: "" });
+  return <section className="grid gap-4 border-t border-zinc-700 pt-5 lg:grid-cols-2" aria-label="Event actions">
+    <form className="grid gap-2 rounded-lg border border-zinc-700 p-4" onSubmit={async e => { e.preventDefault();
+      const startsAt = amsterdamLocalToIso(d.start), endsAt = d.end ? amsterdamLocalToIso(d.end) : null;
+      if (!startsAt) { action.run(async () => null, "Choose the new start date and time."); return; }
+      const r = await action.run(() => ops<{ eventId: string }>(`events/${eventId}/duplicate`, { name: d.name, slug: d.slug, startsAt, endsAt }));
+      if (r) router.push(`/admin/events/${r.eventId}`); }}>
+      <h3 className="font-semibold">Duplicate this event</h3>
+      <p className="text-sm text-zinc-300">Copies description, venue, artwork, capacity, tickets &amp; prices, teams, games, programme and registration settings as a <strong>draft</strong>. No orders, tickets, participants, check-ins, waitlist or history. Programme times move with the new date; ticket sale windows are cleared so you review them before publishing.</p>
+      <label className="grid gap-1">New name<input className={control} required maxLength={160} value={d.name} onChange={e => setD({ ...d, name: e.target.value, slug: e.target.value.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 160) })} /></label>
+      <label className="grid gap-1">Web address (slug)<input className={control} required pattern="[a-z0-9]+(-[a-z0-9]+)*" value={d.slug} onChange={e => setD({ ...d, slug: e.target.value })} /></label>
+      <label className="grid gap-1">New start (Amsterdam time)<input type="datetime-local" className={control} required value={d.start} onChange={e => setD({ ...d, start: e.target.value })} /></label>
+      <label className="grid gap-1">New end (optional)<input type="datetime-local" className={control} value={d.end} onChange={e => setD({ ...d, end: e.target.value })} /></label>
+      <button className={button} type="submit" disabled={action.pending}>Create draft copy</button></form>
+    <form className="grid gap-2 rounded-lg border border-zinc-700 p-4" onSubmit={async e => { e.preventDefault(); if (n.kind === "event_cancelled" && !window.confirm("Send the cancellation message to all ticket buyers?")) return;
+      if (await action.run(() => ops<{ queued: number }>(`events/${eventId}/notify`, n), "Message queued. It is delivered by the daily mail run once email delivery is switched on.")) setN({ ...n, message: "" }); }}>
+      <h3 className="font-semibold">Message ticket buyers</h3>
+      <label className="grid gap-1">Type<select className={control} value={n.kind} onChange={e => setN({ ...n, kind: e.target.value })}><option value="event_update">Event / programme update</option><option value="event_cancelled">Cancellation (event must be cancelled first)</option></select></label>
+      <label className="grid gap-1">Message<textarea className={control} required maxLength={2000} value={n.message} onChange={e => setN({ ...n, message: e.target.value })} /></label>
+      <button className={button} type="submit" disabled={action.pending}>Queue message</button></form>
+    <div className="lg:col-span-2"><Status text={action.message} /></div>
+  </section>;
+}
+
+type Overview = { events: { id: string; name: string; status: string; startsAt: string; capacity: number | null; sold: number; held: number; participants: number; incompleteRegistrations: number; withoutTeam: number; unpublishedProgramme: number; paymentsNeedingAttention: number; ticketTypes: number }[]; paymentsNeedingAttention: number };
+export function OrganiserHome() {
+  const { data, error } = useOps<Overview>("overview");
+  if (error) return <p role="alert">{error}</p>;
+  if (!data) return <p role="status">Loading overview…</p>;
+  const [next, ...later] = data.events;
+  const todo = (e: Overview["events"][number]) => [
+    e.status === "draft" && "Still a draft — publish when ready", e.ticketTypes === 0 && "No ticket categories yet",
+    e.incompleteRegistrations > 0 && `${e.incompleteRegistrations} incomplete registrations`, e.withoutTeam > 0 && `${e.withoutTeam} players without a confirmed team`,
+    e.unpublishedProgramme > 0 && `${e.unpublishedProgramme} unpublished programme items`, e.paymentsNeedingAttention > 0 && `${e.paymentsNeedingAttention} payments need attention`].filter(Boolean) as string[];
+  const card = (e: Overview["events"][number], big = false) => <article key={e.id} className={`space-y-3 rounded-xl border border-zinc-700 p-4 ${big ? "sm:p-6" : ""}`}>
+    <h2 className={big ? "text-2xl font-bold" : "text-lg font-semibold"}>{e.name}</h2>
+    <p className="text-zinc-300">{formatDateTime(e.startsAt)} · {e.status}</p>
+    <p>{e.sold} tickets sold{e.capacity ? ` · ${Math.max(e.capacity - e.sold - e.held, 0)} left of ${e.capacity}` : ""}{e.held ? ` · ${e.held} in checkout` : ""}</p>
+    {todo(e).length ? <ul className="list-disc pl-5">{todo(e).map(t => <li key={t}>{t}</li>)}</ul> : <p>✓ Nothing to do right now.</p>}
+    <div className="flex flex-wrap gap-2"><Link className={primary} href={`/admin/events/${e.id}/ops/participants`} prefetch={false}>Players</Link><Link className={button} href={`/admin/events/${e.id}/ops/teams`} prefetch={false}>Teams</Link>
+      <Link className={button} href={`/admin/events/${e.id}/ops/checkin`} prefetch={false}>Check-in</Link><Link className={button} href={`/admin/events/${e.id}`} prefetch={false}>Edit event</Link></div></article>;
+  return <section className="space-y-6" aria-label="Overview">
+    {data.paymentsNeedingAttention > 0 && <p role="alert" className="rounded-lg border border-amber-500 p-3">⚠ {data.paymentsNeedingAttention} paid orders need attention (payment received, no tickets). Open the event → Tickets &amp; orders.</p>}
+    {next ? card(next, true) : <p>No upcoming events. <Link className="underline" href="/admin/events/new" prefetch={false}>Create one</Link> or duplicate a previous event.</p>}
+    {later.length > 0 && <><h2 className="text-xl font-semibold">Coming up</h2><div className="grid gap-4 md:grid-cols-2">{later.map(e => card(e))}</div></>}
+  </section>;
+}
+
+export default function OpsWorkspace({ eventId, tab, orderId, home }: { eventId?: string; tab?: OpsTab; orderId?: string; home?: boolean }) {
   const caps = useOps<{ capabilities: string[] }>("capabilities");
   const inv = useOps<Inventory>(eventId && caps.data?.capabilities.includes("inventory.read") ? `events/${eventId}/inventory` : null);
   const list = caps.data?.capabilities ?? [];
   return <main className="mx-auto max-w-6xl space-y-6 px-4 py-8 text-zinc-100 sm:px-6">
     <header className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-sm uppercase tracking-widest text-zinc-400">Nerds of Darts · Event operations</p>
-      <h1 className="text-3xl font-bold">{orderId ? "Order" : inv.data ? inv.data.eventName : "Orders"}</h1>
+      <h1 className="text-3xl font-bold">{home ? "Overview" : orderId ? "Order" : inv.data ? inv.data.eventName : "Orders & finance"}</h1>
       {inv.data && <p className="text-zinc-300">{formatDateTime(inv.data.startsAt)} · status: {inv.data.eventStatus}</p>}</div>
-      <nav aria-label="Administration" className="flex flex-wrap gap-2">{list.includes("events.manage") && <Link className={button} href="/admin" prefetch={false}>Dashboard</Link>}
-        {list.includes("events.manage") && eventId && <Link className={button} href={`/admin/events/${eventId}`} prefetch={false}>Configure event</Link>}
-        {list.includes("orders.read") && <Link className={button} href="/admin/orders" prefetch={false}>All orders</Link>}</nav></header>
+      <nav aria-label="Administration" className="flex flex-wrap gap-2"><Link className={home ? primary : button} href="/admin" prefetch={false}>Overview</Link><Link className={button} href="/admin/events" prefetch={false}>Events</Link><Link className={button} href="/admin/locations" prefetch={false}>Venues</Link><Link className={!home && !eventId ? primary : button} href="/admin/orders" prefetch={false}>Orders &amp; finance</Link><Link className={button} href="/" prefetch={false}>Website</Link>{eventId && <Link className={button} href={`/admin/events/${eventId}`} prefetch={false}>Event details</Link>}</nav></header>
     {caps.loading && <p role="status">Checking access…</p>}
     {caps.error && <div role="alert" className="space-y-2"><p>{caps.error}</p><Link className={button} href="/admin" prefetch={false}>Verify access</Link></div>}
     {eventId && tab && caps.data && <nav aria-label="Event operations" className="flex flex-wrap gap-2 border-b border-zinc-700 pb-3">{OPS_TABS.filter(t => list.includes(TAB_CAPABILITY[t])).map(t =>
       <Link key={t} href={`/admin/events/${eventId}/ops/${t}`} prefetch={false} aria-current={t === tab ? "page" : undefined} className={t === tab ? primary : button}>{TAB_LABELS[t]}</Link>)}</nav>}
     {caps.data && eventId && tab && !list.includes(TAB_CAPABILITY[tab]) && <p role="alert">Your role does not include this section.</p>}
     {caps.data && eventId && tab && list.includes(TAB_CAPABILITY[tab]) && <>
-      {tab === "overview" && <Overview eventId={eventId} />}{tab === "orders" && <Orders eventId={eventId} />}
+      {tab === "overview" && <><Overview eventId={eventId} /><Orders eventId={eventId} /><EventActions eventId={eventId} /></>}{tab === "finance" && <FinanceTab eventId={eventId} />}
       {tab === "participants" && <Participants eventId={eventId} caps={list} />}{tab === "checkin" && <Checkin eventId={eventId} caps={list} />}
-      {tab === "teams" && <Teams eventId={eventId} caps={list} />}{tab === "schedule" && <Schedule eventId={eventId} caps={list} />}
+      {tab === "teams" && <><TeamPlanner eventId={eventId} /><details className="rounded-lg border border-zinc-700 p-3"><summary>Add or remove individual teams</summary><Teams eventId={eventId} caps={list} /></details></>}{tab === "schedule" && <Schedule eventId={eventId} caps={list} />}
       {tab === "waitlist" && <Waitlist eventId={eventId} caps={list} />}{tab === "audit" && <Audit eventId={eventId} />}</>}
-    {caps.data && !eventId && !orderId && (list.includes("orders.read") ? <Orders eventId={null} /> : <p role="alert">Your role does not include orders.</p>)}
+    {caps.data && home && <OrganiserHome />}
+    {caps.data && !home && !eventId && !orderId && (list.includes("orders.read") ? <Orders eventId={null} /> : <p role="alert">Your role does not include orders.</p>)}
     {caps.data && orderId && (list.includes("orders.read") ? <OrderDetail orderId={orderId} /> : <p role="alert">Your role does not include orders.</p>)}
   </main>;
 }

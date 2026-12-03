@@ -304,6 +304,13 @@ BEGIN
   RETURN pg_catalog.jsonb_build_object('success', true, 'token', v_token);
 END $fn$;
 
+-- Service-only: issue a fresh personal link while delivering a reminder (cron, delivery enabled only).
+CREATE FUNCTION public.nod_issue_ticket_link_for_delivery(p_ticket_id uuid)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
+BEGIN
+  RETURN pg_catalog.jsonb_build_object('success', true, 'token', nod_ops_private.issue_ticket_link(p_ticket_id, NULL));
+END $fn$;
+
 CREATE FUNCTION nod_ops_private.linked_ticket(p_token_hash text, p_lock boolean) RETURNS public.tickets
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
 DECLARE t public.tickets%ROWTYPE;
@@ -540,7 +547,7 @@ DECLARE f regprocedure;
 BEGIN
   FOR f IN SELECT p.oid::regprocedure FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
     WHERE n.nspname = 'public' AND p.proname IN ('nod_ops_setup_teams','nod_ops_regenerate_teams','nod_ops_confirm_teams','nod_ops_duplicate_event',
-      'nod_ops_finance','nod_ops_save_expense','nod_ops_delete_expense','nod_ops_ticket_link','nod_guest_ticket','nod_guest_ticket_update',
+      'nod_ops_finance','nod_ops_save_expense','nod_issue_ticket_link_for_delivery','nod_ops_delete_expense','nod_ops_ticket_link','nod_guest_ticket','nod_guest_ticket_update',
       'nod_queue_registration_reminders','nod_ops_notify_event','nod_claim_outbox','nod_finish_outbox','nod_purge_expired_dietary','nod_ops_retain_dietary','nod_ops_overview') LOOP
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, anon, authenticated', f);
     EXECUTE pg_catalog.format('GRANT EXECUTE ON FUNCTION %s TO service_role', f);

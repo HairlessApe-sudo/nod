@@ -6,7 +6,7 @@ export const CAPABILITIES = ["events.read", "events.manage", "inventory.read", "
   "checkin.correct", "teams.manage", "schedule.manage", "waitlist.read", "waitlist.manage", "audit.read"] as const;
 export type Capability = (typeof CAPABILITIES)[number];
 
-export const OPS_TABS = ["overview", "orders", "participants", "checkin", "teams", "schedule", "waitlist", "audit"] as const;
+export const OPS_TABS = ["overview", "participants", "teams", "schedule", "checkin", "waitlist", "finance", "audit"] as const;
 export type OpsTab = (typeof OPS_TABS)[number];
 export const ORDER_FILTERS = ["all", "paid", "pending", "review", "cancelled"] as const;
 export const PARTICIPANT_FILTERS = ["all", "incomplete", "unclaimed", "checked_in", "not_checked_in", "unassigned"] as const;
@@ -127,3 +127,34 @@ export function parseWaitlistUpdate(v: unknown) {
 
 // QR payload for a ticket: a random token only, never personal information.
 export const ticketQrPayload = (qrToken: string) => (UUID.test(qrToken) ? `NOD1:${qrToken.toLowerCase()}` : null);
+
+// ---- NOD-19 additions ---------------------------------------------------------------
+export function parseDuplicate(v: unknown) {
+  if (!plain(v) || !exactKeys(v, ["name", "slug", "startsAt"], ["endsAt"])) return null;
+  const name = text(v.name, 160, true);
+  if (typeof name !== "string" || typeof v.slug !== "string" || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(v.slug) || v.slug.length > 160) return null;
+  if (!validInstant(v.startsAt) || (v.endsAt !== undefined && v.endsAt !== null && (!validInstant(v.endsAt) || Date.parse(v.endsAt) <= Date.parse(v.startsAt)))) return null;
+  return { name, slug: v.slug, startsAt: v.startsAt, endsAt: (v.endsAt as string | null | undefined) ?? null };
+}
+export const EXPENSE_CATEGORIES = ["venue", "materials", "food", "prizes", "other"] as const;
+export function parseExpense(v: unknown) {
+  if (!plain(v) || !exactKeys(v, ["description", "date", "amountCents", "category", "estimate"])) return null;
+  const description = text(v.description, 200, true);
+  if (typeof description !== "string" || typeof v.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(v.date) || !validInstant(`${v.date}T00:00:00Z`)) return null;
+  if (!(typeof v.amountCents === "number" && Number.isSafeInteger(v.amountCents) && v.amountCents >= 0 && v.amountCents <= 100000000)) return null;
+  if (!(EXPENSE_CATEGORIES as readonly unknown[]).includes(v.category) || typeof v.estimate !== "boolean") return null;
+  return { description, date: v.date, amountCents: v.amountCents, category: v.category as string, estimate: v.estimate };
+}
+export function parseNotify(v: unknown) {
+  if (!plain(v) || !exactKeys(v, ["kind", "message"]) || (v.kind !== "event_cancelled" && v.kind !== "event_update")) return null;
+  const message = text(v.message, 2000, true);
+  return typeof message === "string" ? { kind: v.kind as string, message } : null;
+}
+export function parseRetention(v: unknown) {
+  if (!plain(v) || !exactKeys(v, ["until", "reason"])) return null;
+  if (v.until === null) return { until: null, reason: null };
+  const reason = text(v.reason, 300, true);
+  return validInstant(v.until) && typeof reason === "string" ? { until: v.until, reason } : null;
+}
+// Guest ticket capability: 64 hex characters, only ever sent in a POST body.
+export const isTicketToken = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{64}$/.test(v);

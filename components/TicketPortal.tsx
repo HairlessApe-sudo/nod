@@ -25,7 +25,7 @@ async function call(method: "GET" | "PATCH", body?: unknown) {
   return { status: r.status, json: await r.json().catch(() => null) };
 }
 
-function TicketQr({ token, number }: { token: string; number: number }) {
+export function TicketQr({ token, number }: { token: string; number: number }) {
   const [src, setSrc] = useState<string | null>(null);
   useEffect(() => {
     const payload = ticketQrPayload(token);

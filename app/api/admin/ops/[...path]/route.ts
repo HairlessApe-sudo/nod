@@ -4,7 +4,7 @@ import { OPS_HEADERS, STATUS_MESSAGES, bearer, statusForRpcError, verifyStaffTok
 import { readCheckoutBody, sameOriginCheckoutRequest } from "@/lib/checkout-security";
 import {
   ORDER_FILTERS, PARTICIPANT_FILTERS, isUuid, parseAssignment, parseCheckinReference, parseDistribution, parseGame, parsePage,
-  parseReason, parseScheduleEntry, parseSearch, parseSettings, parseTeam, parseWaitlistUpdate,
+  parseReason, parseScheduleEntry, parseDuplicate, parseExpense, parseNotify, parseRetention, parseSearch, parseSettings, parseTeam, parseWaitlistUpdate,
 } from "@/lib/ops-contract";
 
 export const runtime = "nodejs";
@@ -25,6 +25,7 @@ function readCall(path: string[], query: URLSearchParams, actor: string): Call |
   if (page === null || q === undefined) return "invalid";
   const a = { p_actor_id: actor };
   if (path.length === 1 && path[0] === "capabilities") return { rpc: "nod_ops_capabilities", args: a };
+  if (path.length === 1 && path[0] === "overview") return { rpc: "nod_ops_overview", args: a };
   if (path.length === 1 && path[0] === "orders") {
     const filter = query.get("filter") ?? "all", event = query.get("event");
     if (!(ORDER_FILTERS as readonly string[]).includes(filter) || (event !== null && !isUuid(event))) return "invalid";
@@ -45,6 +46,7 @@ function readCall(path: string[], query: URLSearchParams, actor: string): Call |
       case "games": return { rpc: "nod_ops_games", args: e };
       case "schedule": return { rpc: "nod_ops_schedule", args: e };
       case "waitlist": return { rpc: "nod_ops_waitlist", args: e };
+      case "finance": return { rpc: "nod_ops_finance", args: e };
       case "participants": {
         const filter = query.get("filter") ?? "all";
         if (!(PARTICIPANT_FILTERS as readonly string[]).includes(filter)) return "invalid";
@@ -90,11 +92,37 @@ function writeCall(path: string[], body: Body, actor: string): Call | null | "in
     }
     if (path.length === 5 && path[2] === "schedule" && isUuid(path[3]) && path[4] === "delete")
       return only(body, []) ? { rpc: "nod_ops_delete_schedule_entry", args: { ...e, p_entry_id: path[3] } } : "invalid";
+    if (tail === "duplicate") {
+      const x = parseDuplicate(body);
+      return x ? { rpc: "nod_ops_duplicate_event", args: { ...a, p_source_id: path[1], p_name: x.name, p_slug: x.slug, p_starts_at: x.startsAt, p_ends_at: x.endsAt } } : "invalid";
+    }
+    if (tail === "teams/setup") {
+      const n = body.count;
+      return only(body, ["count"]) && Number.isSafeInteger(n) && (n as number) >= 2 && (n as number) <= 12 ? { rpc: "nod_ops_setup_teams", args: { ...e, p_count: n } } : "invalid";
+    }
+    if (tail === "teams/regenerate") return only(body, []) ? { rpc: "nod_ops_regenerate_teams", args: e } : "invalid";
+    if (tail === "teams/confirm") return only(body, []) ? { rpc: "nod_ops_confirm_teams", args: e } : "invalid";
+    if (tail === "expenses") {
+      const x = parseExpense(body.expense), id = body.expenseId ?? null;
+      return x && only(body, ["expense", "expenseId"]) && (id === null || isUuid(id)) ? { rpc: "nod_ops_save_expense", args: { ...e, p_expense_id: id, p_expense: x } } : "invalid";
+    }
+    if (path.length === 5 && path[2] === "expenses" && isUuid(path[3]) && path[4] === "delete")
+      return only(body, []) ? { rpc: "nod_ops_delete_expense", args: { ...e, p_expense_id: path[3] } } : "invalid";
+    if (tail === "notify") {
+      const x = parseNotify(body);
+      return x ? { rpc: "nod_ops_notify_event", args: { ...e, p_kind: x.kind, p_message: x.message } } : "invalid";
+    }
+    if (tail === "dietary-retention") {
+      const x = parseRetention(body);
+      return x ? { rpc: "nod_ops_retain_dietary", args: { ...e, p_until: x.until, p_reason: x.reason } } : "invalid";
+    }
     if (tail === "games") {
       return isUuid(body.gameId) && typeof body.linked === "boolean" && only(body, ["gameId", "linked"])
         ? { rpc: "nod_ops_link_game", args: { ...e, p_game_id: body.gameId, p_linked: body.linked } } : "invalid";
     }
   }
+  if (path.length === 3 && path[0] === "tickets" && isUuid(path[1]) && path[2] === "link")
+    return only(body, []) ? { rpc: "nod_ops_ticket_link", args: { ...a, p_ticket_id: path[1] } } : "invalid";
   if (path.length === 3 && path[0] === "tickets" && isUuid(path[1]) && path[2] === "checkin-undo") {
     const reason = parseReason(body.reason);
     return reason && only(body, ["reason"]) ? { rpc: "nod_ops_checkin_undo", args: { ...a, p_ticket_id: path[1], p_reason: reason } } : "invalid";
