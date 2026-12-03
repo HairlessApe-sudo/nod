@@ -95,11 +95,11 @@ test('Scenario E — unauthorised actions are rejected', { skip }, async () => {
   await assert.rejects(rpc('nod_admin_dashboard', visitor), e => e.code === 'NOD80', 'administration');
   await assert.rejects(rpc('nod_admin_save_event', visitor, s.event, 1, { ...s.input, name: 'Hijacked' }, false), e => e.code === 'NOD80', 'modify event');
   for (const role of ['anon', 'authenticated']) {
-    const other = await asRole(db.pool, role, visitor, c => c.query('SELECT * FROM public.orders WHERE id=$1', [s.order]));
-    assert.equal(other.rows.length, 0, `${role} cannot read another order`);
-    const holders = await asRole(db.pool, role, visitor, c => c.query('SELECT * FROM public.order_holders'));
-    assert.equal(holders.rows.length, 0, `${role} cannot read participant data`);
-    const t = await asRole(db.pool, role, visitor, c => c.query('SELECT * FROM public.tickets'));
+    // NOD-19 hardening: browser roles have no table privilege at all on orders / order holders.
+    await assert.rejects(asRole(db.pool, role, visitor, c => c.query('SELECT * FROM public.orders WHERE id=$1', [s.order])), e => e.code === '42501', `${role} cannot read another order`);
+    await assert.rejects(asRole(db.pool, role, visitor, c => c.query('SELECT * FROM public.order_holders')), e => e.code === '42501', `${role} cannot read participant data`);
+    const t = role === 'anon' ? { rows: [] } : await asRole(db.pool, role, visitor, c => c.query('SELECT * FROM public.tickets'));
+    if (role === 'anon') await assert.rejects(asRole(db.pool, role, null, c => c.query('SELECT * FROM public.tickets')), e => e.code === '42501');
     assert.equal(t.rows.length, 0, `${role} cannot read other tickets`);
     await assert.rejects(asRole(db.pool, role, visitor, c => c.query(`SELECT * FROM public.fulfill_paid_order($1,'development','x','x',1,0,0,'{}'::jsonb,now(),'[]'::jsonb)`, [s.order])), e => e.code === '42501', 'confirm unpaid order');
     await assert.rejects(asRole(db.pool, role, visitor, c => c.query(`UPDATE public.ticket_types SET price_cents = 1 WHERE id=$1`, [s.player])), e => e.code === '42501', 'manipulate price');
@@ -109,7 +109,7 @@ test('Scenario E — unauthorised actions are rejected', { skip }, async () => {
   await assert.rejects(serviceCall(db.pool, 'SELECT public.create_checkout_draft($1,$2,$3,$4::jsonb,900)', ['a'.repeat(64), 'b'.repeat(64), 'c'.repeat(64), JSON.stringify(priced)]), e => e.code === 'NOD90', 'client-supplied price is refused');
   await assert.rejects(draft(db.pool, s.event, [{ ticketTypeId: s.spectator, quantity: 2 }]), e => e.code === 'NOD91', 'cannot exceed ticket-type capacity');
   await assert.rejects(rpc('nod_participant_update', visitor, s.claimedTicket.id, { firstName: 'X', lastName: 'Y', dietaryConfirmed: false }), e => e.code === 'NOD83', 'cannot edit another participant');
-  await assert.rejects(rpc('nod_ops_dietary', s.staff, s.event), e => e.code === 'NOD80', 'check-in staff cannot read dietary data');
+  await assert.rejects(rpc('nod_ops_dietary', visitor, s.event), e => e.code === 'NOD80', 'non-organisers cannot read dietary data');
 });
 
 test('Scenario F (summary) — inventory, orders and tickets remain consistent', { skip }, async () => {

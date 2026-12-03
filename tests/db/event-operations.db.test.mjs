@@ -30,12 +30,13 @@ test.after(async () => { await db?.drop(); });
 test('capabilities map onto existing roles; no role and inactive profiles are refused', { skip }, async () => {
   const caps = async a => (await rpc('nod_ops_capabilities', a)).capabilities.sort();
   assert.ok((await caps(admin)).includes('dietary.read'));
-  assert.deepEqual(await caps(editor), ['checkin', 'events.read', 'inventory.read', 'participants.read', 'schedule.manage', 'teams.manage', 'waitlist.read']);
-  assert.deepEqual(await caps(finance), ['audit.read', 'events.read', 'inventory.read', 'orders.read']);
+  // NOD-19: every assigned role is a trusted organiser with the same application rights.
+  assert.deepEqual(await caps(editor), await caps(admin));
+  assert.deepEqual(await caps(finance), await caps(admin));
   await assert.rejects(rpc('nod_ops_capabilities', outsider), code('NOD80'));
-  await assert.rejects(rpc('nod_ops_orders', editor, null, 1, 'all', null), code('NOD80'));
-  await assert.rejects(rpc('nod_ops_dietary', editor, eventId), code('NOD80'));
-  await assert.rejects(rpc('nod_ops_checkin', finance, eventId, '1'), code('NOD80'));
+  await assert.rejects(rpc('nod_ops_orders', outsider, null, 1, 'all', null), code('NOD80'));
+  await assert.rejects(rpc('nod_ops_dietary', outsider, eventId), code('NOD80'));
+  await assert.rejects(rpc('nod_ops_checkin', outsider, eventId, '1'), code('NOD80'));
   const inactive = await seedActor(db.pool, 'admin');
   await db.pool.query('UPDATE public.profiles SET active=false WHERE id=$1', [inactive]);
   await assert.rejects(rpc('nod_ops_inventory', inactive, eventId), code('NOD80'));
@@ -114,8 +115,8 @@ test('concurrent scans of one ticket check in exactly once; QR payload and wrong
   assert.equal(JSON.stringify(card).includes('@'), false, 'check-in card has no contact data');
 });
 
-test('check-in correction requires owner/admin and a reason, and is audited', { skip }, async () => {
-  await assert.rejects(rpc('nod_ops_checkin_undo', editor, tickets[1].id, 'Scanned wrong person'), code('NOD80'));
+test('check-in correction requires an organiser and a reason, and is audited', { skip }, async () => {
+  await assert.rejects(rpc('nod_ops_checkin_undo', outsider, tickets[1].id, 'Scanned wrong person'), code('NOD80'));
   await assert.rejects(rpc('nod_ops_checkin_undo', admin, tickets[1].id, ' '), code('NOD81'));
   const r = await rpc('nod_ops_checkin_undo', admin, tickets[1].id, 'Scanned wrong person');
   assert.equal(r.ticket.status, 'valid');
@@ -178,7 +179,10 @@ test('participants manage only their own ticket information, before the event', 
   await db.pool.query('UPDATE public.tickets SET claimed_by=$1, claimed_at=now() WHERE id=$2', [owner, tickets[4].id]);
   const mine = await rpc('nod_participant_tickets', owner);
   assert.equal(mine.tickets.length, 1); assert.equal(mine.tickets[0].ticketNumber, Number(tickets[4].ticket_number));
-  assert.ok(mine.tickets[0].qrToken); assert.ok(mine.tickets[0].team, 'team visible to participant');
+  assert.ok(mine.tickets[0].qrToken);
+  assert.equal(mine.tickets[0].team, null, 'unconfirmed team proposal is not shown to the participant');
+  await rpc('nod_ops_confirm_teams', admin, eventId);
+  assert.ok((await rpc('nod_participant_tickets', owner)).tickets[0].team, 'confirmed team visible to participant');
   assert.equal((await rpc('nod_participant_tickets', stranger)).tickets.length, 0);
   const fields = { firstName: 'Fictional', lastName: 'Player', phone: '+31 6 0000 0000', dietaryRequirements: 'None', dietaryConfirmed: true };
   await assert.rejects(rpc('nod_participant_update', stranger, tickets[4].id, fields), code('NOD83'));
@@ -200,14 +204,15 @@ test('waitlist only when sold out, deduplicated, manageable by admins', { skip }
   assert.equal((await rpc('nod_waitlist_join', ev.eventId, null, 'fan@example.invalid', 'Fan again')).result, 'registered');
   const list = await rpc('nod_ops_waitlist', editor, ev.eventId);
   assert.equal(list.entries.length, 1);
-  await assert.rejects(rpc('nod_ops_waitlist_update', editor, list.entries[0].id, 'contacted', null), code('NOD80'));
+  await assert.rejects(rpc('nod_ops_waitlist_update', outsider, list.entries[0].id, 'contacted', null), code('NOD80'));
   await rpc('nod_ops_waitlist_update', admin, list.entries[0].id, 'contacted', 'Called (synthetic)');
   assert.ok((await rpc('nod_ops_inventory', admin, ev.eventId)).actions.length === 0, 'contacted entries are not waiting');
   await assert.rejects(rpc('nod_waitlist_join', ev.eventId, null, 'not-an-email', 'X'), code('NOD81'));
 });
 
-test('A11 admin RPCs: owner/admin only, and cancellation surfaces remaining actions', { skip }, async () => {
-  await assert.rejects(rpc('nod_admin_dashboard', editor), code('NOD80'));
+test('A11 admin RPCs: organisers only, and cancellation surfaces remaining actions', { skip }, async () => {
+  await assert.rejects(rpc('nod_admin_dashboard', outsider), code('NOD80'));
+  assert.equal((await rpc('nod_admin_dashboard', editor)).success, true, 'every organiser can manage events');
   assert.equal((await rpc('nod_admin_dashboard', admin)).success, true);
   const { rows: [{ version }] } = await db.pool.query('SELECT version FROM public.events WHERE id=$1', [eventId]);
   const ev = (await rpc('nod_admin_event', admin, eventId)).event;
@@ -230,6 +235,6 @@ test('audit log is readable by finance and contains no claim secrets', { skip },
   assert.ok(a.entries.length > 5);
   const { rows } = await db.pool.query(`SELECT claim_token_hash FROM public.tickets WHERE claim_token_hash IS NOT NULL LIMIT 1`);
   if (rows[0]) assert.equal(JSON.stringify(a).includes(rows[0].claim_token_hash), false);
-  await assert.rejects(rpc('nod_ops_audit', editor, null, 1), code('NOD80'));
+  await assert.rejects(rpc('nod_ops_audit', outsider, null, 1), code('NOD80'));
   assert.ok(uuid());
 });

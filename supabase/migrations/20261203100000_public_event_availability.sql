@@ -6,7 +6,8 @@ BEGIN;
 SET LOCAL search_path = '';
 DO $pre$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE version = '20261203090000') THEN
+  IF pg_catalog.to_regnamespace('nod_ops_private') IS NULL
+     OR pg_catalog.to_regprocedure('nod_ops_private.held_quantity(uuid,uuid,timestamptz)') IS NULL THEN
     RAISE EXCEPTION 'Event operations migration must be applied first';
   END IF;
 END $pre$;

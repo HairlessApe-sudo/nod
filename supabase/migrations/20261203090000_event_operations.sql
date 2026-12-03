@@ -14,8 +14,9 @@ BEGIN
   IF current_user <> 'postgres' OR pg_catalog.current_setting('server_version_num')::integer < 170000 THEN
     RAISE EXCEPTION 'Trusted postgres / PostgreSQL 17 required';
   END IF;
-  IF pg_catalog.to_regclass('supabase_migrations.schema_migrations') IS NULL
-     OR NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE version = '20261114180000') THEN
+  -- NOD-19 reconciliation: prerequisite proven by A11's effects, not by migration history rows.
+  IF pg_catalog.to_regnamespace('nod_admin_private') IS NULL OR pg_catalog.to_regclass('public.locations') IS NULL
+     OR pg_catalog.to_regprocedure('nod_admin_private.lock_event(uuid)') IS NULL THEN
     RAISE EXCEPTION 'A11 event administration must be applied first';
   END IF;
   IF pg_catalog.to_regnamespace('nod_ops_private') IS NOT NULL
@@ -101,6 +102,9 @@ CREATE POLICY "Public can view teams of published schedule entries" ON public.ev
   USING (EXISTS (SELECT 1 FROM public.event_schedule s JOIN public.events e ON e.id = s.event_id
     WHERE s.id = event_schedule_teams.schedule_id AND s.published AND e.status IN ('published','sold_out','completed')));
 CREATE INDEX event_schedule_teams_team_idx ON public.event_schedule_teams(team_id);
+-- Team planner: manual/confirmed assignments are locked; automatic proposals stay unlocked until confirmed.
+-- Existing assignments are treated as confirmed.
+ALTER TABLE public.team_assignments ADD COLUMN locked boolean NOT NULL DEFAULT true;
 -- Defence in depth: browser roles never write operational tables (RLS already denies).
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON public.event_schedule, public.event_teams,
   public.team_assignments, public.team_colours, public.games, public.event_games, public.tickets FROM PUBLIC, anon, authenticated;
@@ -350,7 +354,7 @@ BEGIN
     SELECT t.ticket_number, pg_catalog.jsonb_build_object('ticketId', t.id, 'ticketNumber', t.ticket_number, 'ticketType', tt.name,
       'name', NULLIF(pg_catalog.concat_ws(' ', t.holder_first_name, t.holder_last_name), ''), 'status', t.status,
       'claimed', t.claimed_at IS NOT NULL, 'registrationComplete', nod_ops_private.registration_complete(t, s),
-      'checkedInAt', t.checked_in_at, 'teamId', et.id, 'teamName', et.name, 'teamColour', tc.hex_colour) AS r
+      'checkedInAt', t.checked_in_at, 'teamId', et.id, 'teamName', et.name, 'teamColour', tc.hex_colour, 'teamConfirmed', COALESCE(ta.locked, false)) AS r
     FROM public.tickets t JOIN public.ticket_types tt ON tt.id = t.ticket_type_id
       LEFT JOIN public.team_assignments ta ON ta.ticket_id = t.id AND ta.event_id = t.event_id
       LEFT JOIN public.event_teams et ON et.id = ta.team_id LEFT JOIN public.team_colours tc ON tc.id = et.team_colour_id
@@ -549,7 +553,7 @@ BEGIN
     DELETE FROM public.team_assignments ta WHERE ta.event_id = p_event_id AND ta.ticket_id = p_ticket_id;
   ELSE
     INSERT INTO public.team_assignments(event_id, ticket_id, team_id) VALUES (p_event_id, p_ticket_id, p_team_id)
-    ON CONFLICT (event_id, ticket_id) DO UPDATE SET team_id = EXCLUDED.team_id, assigned_at = pg_catalog.now();
+    ON CONFLICT (event_id, ticket_id) DO UPDATE SET team_id = EXCLUDED.team_id, locked = true, assigned_at = pg_catalog.now();
   END IF;
   IF v_prev IS DISTINCT FROM p_team_id THEN
     PERFORM nod_ops_private.audit(p_actor_id, 'participant.team_changed', p_event_id, 'ticket', p_ticket_id::text,
@@ -580,8 +584,8 @@ BEGIN
   END LOOP;
   IF COALESCE(p_apply, false) THEN
     IF p_expected_unassigned IS DISTINCT FROM v_count THEN RAISE EXCEPTION USING ERRCODE='NOD82', MESSAGE='Conflict'; END IF;
-    INSERT INTO public.team_assignments(event_id, ticket_id, team_id)
-      SELECT p_event_id, (x->>'ticketId')::uuid, (x->>'teamId')::uuid FROM pg_catalog.jsonb_array_elements(v_plan) x;
+    INSERT INTO public.team_assignments(event_id, ticket_id, team_id, locked)
+      SELECT p_event_id, (x->>'ticketId')::uuid, (x->>'teamId')::uuid, false FROM pg_catalog.jsonb_array_elements(v_plan) x;
     PERFORM nod_ops_private.audit(p_actor_id, 'teams.distributed', p_event_id, 'event', p_event_id::text, pg_catalog.jsonb_build_object('assigned', v_count));
   END IF;
   RETURN pg_catalog.jsonb_build_object('success', true, 'applied', COALESCE(p_apply,false), 'unassigned', v_count, 'plan', v_plan,
@@ -788,12 +792,12 @@ BEGIN
       'editable', t.status::text = 'valid' AND e.status::text IN ('published','sold_out') AND e.starts_at > pg_catalog.now(),
       'team', (SELECT pg_catalog.jsonb_build_object('name', et.name, 'colour', tc.hex_colour, 'colourName', tc.name)
         FROM public.team_assignments ta JOIN public.event_teams et ON et.id = ta.team_id LEFT JOIN public.team_colours tc ON tc.id = et.team_colour_id
-        WHERE ta.ticket_id = t.id),
+        WHERE ta.ticket_id = t.id AND ta.locked),
       'schedule', (SELECT COALESCE(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('title', sc.title, 'description', sc.description,
           'startsAt', sc.starts_at, 'endsAt', sc.ends_at, 'location', sc.location,
           'forEveryone', NOT EXISTS (SELECT 1 FROM public.event_schedule_teams st WHERE st.schedule_id = sc.id),
           'forMyTeam', EXISTS (SELECT 1 FROM public.event_schedule_teams st JOIN public.team_assignments ta ON ta.team_id = st.team_id
-            WHERE st.schedule_id = sc.id AND ta.ticket_id = t.id)) ORDER BY sc.starts_at, sc.sort_order), '[]'::jsonb)
+            WHERE st.schedule_id = sc.id AND ta.ticket_id = t.id AND ta.locked)) ORDER BY sc.starts_at, sc.sort_order), '[]'::jsonb)
         FROM public.event_schedule sc WHERE sc.event_id = e.id AND sc.published))
     ORDER BY e.starts_at DESC, t.ticket_number), '[]'::jsonb)
     FROM public.tickets t JOIN public.events e ON e.id = t.event_id JOIN public.ticket_types tt ON tt.id = t.ticket_type_id
@@ -823,7 +827,8 @@ BEGIN
   v_diet := nod_ops_private.text_field(p_fields, 'dietaryRequirements', 500, false);
   v_confirm := (p_fields->>'dietaryConfirmed')::boolean;
   IF v_phone IS NOT NULL AND v_phone !~ '^\+?[0-9 ()-]{6,32}$' THEN RAISE EXCEPTION USING ERRCODE='NOD81', MESSAGE='Invalid input'; END IF;
-  UPDATE public.tickets x SET holder_first_name = v_first, holder_last_name = v_last, holder_phone = v_phone, dietary_requirements = v_diet
+  UPDATE public.tickets x SET holder_first_name = v_first, holder_last_name = v_last, holder_phone = v_phone,
+    dietary_requirements = COALESCE(v_diet, '')  -- column is NOT NULL in the hosted schema
     WHERE x.id = t.id;
   INSERT INTO nod_ops_private.ticket_registration(ticket_id, dietary_confirmed_at, updated_at)
   VALUES (t.id, CASE WHEN v_confirm THEN pg_catalog.clock_timestamp() END, pg_catalog.clock_timestamp())

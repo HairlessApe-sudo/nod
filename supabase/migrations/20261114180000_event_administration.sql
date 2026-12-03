@@ -9,12 +9,12 @@ BEGIN
      OR pg_catalog.current_setting('transaction_isolation') <> 'read committed' THEN
     RAISE EXCEPTION 'Trusted postgres / PostgreSQL 17 / READ COMMITTED required';
   END IF;
-  IF pg_catalog.to_regclass('supabase_migrations.schema_migrations') IS NULL THEN
-    RAISE EXCEPTION 'Applied migration inventory required';
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE version = '20261113141232')
-     OR NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE version = '20261114140000') THEN
-    RAISE EXCEPTION 'A04 and A09 applied inventory required; never run A11 first';
+  -- NOD-19 reconciliation: hosted NOD has no migration history and the Supabase migration API
+  -- assigns its own versions, so prerequisites are proven by their effects instead of history rows.
+  IF pg_catalog.to_regnamespace('nod_checkout_private') IS NULL
+     OR pg_catalog.to_regprocedure('public.claim_ticket_for_user(uuid,text)') IS NULL
+     OR pg_catalog.to_regprocedure('public.create_checkout_draft(text,text,text,jsonb,integer)') IS NULL THEN
+    RAISE EXCEPTION 'A04 and A09 effects required; never run A11 first';
   END IF;
   IF pg_catalog.current_setting('nod.admin_legacy_attested',true) IS DISTINCT FROM 'reviewed_nonrepairing_v1'
      OR pg_catalog.current_setting('nod.admin_writers_quiesced',true) IS DISTINCT FROM 'attested' THEN
