@@ -99,7 +99,7 @@ export function TicketClaimResult({ state, onAuthenticate, onConfirm, onCheckSes
             )}
           </>
         ) : null}
-        {state.status !== "loading" && <Link href="/account" prefetch={false} className="mt-8 inline-block rounded-xl border border-white/20 px-6 py-3 font-semibold hover:bg-white/10">{state.status === "uncertain" ? "Check my ticket history" : "View my account"}</Link>}
+        {state.status !== "loading" && <Link href="/account" prefetch={false} className="mt-8 inline-block rounded-xl border border-white/20 px-6 py-3 font-semibold hover:bg-white/10">{state.status === "uncertain" ? "Check My NOD" : "Go to My NOD"}</Link>}
       </div>
     </main>
   );

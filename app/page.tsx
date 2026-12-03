@@ -27,7 +27,7 @@ export default async function Home() {
         <p className="mt-6 max-w-xl text-lg leading-8 text-zinc-300">{SITE.introduction}</p>
         <div className="mt-8 flex flex-wrap gap-3">
           <Link href="/events" prefetch={false} className="visitor-button">Find a game day</Link>
-          <Link href="/account/tickets" prefetch={false} className="visitor-button visitor-button-secondary">My tickets</Link>
+          <Link href="/account" prefetch={false} className="visitor-button visitor-button-secondary">My NOD</Link>
         </div>
       </div>
       <figure className="min-w-0">

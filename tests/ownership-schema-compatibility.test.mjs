@@ -53,6 +53,9 @@ test('schema snapshot: self-row policies and invoker-security history continue t
   }
   assert.ok(baseline.history_view.options.includes('security_invoker=true'));
   const account = fs.readFileSync(new URL('../app/account/page.tsx', import.meta.url), 'utf8');
-  assert.ok(account.includes(`.from("${baseline.history_view.name}")`));
+  // NOD-20: My NOD reads tickets only through the participant ticket API (ownership decided in SQL);
+  // the page itself never queries participant tables directly.
+  assert.doesNotMatch(account, /\.from\("(?:people|tickets|orders|order_holders)"\)/);
+  assert.ok(account.includes('TicketPortal'));
   assert.doesNotMatch(migration, /(?:ALTER|DROP|CREATE) POLICY|ALTER VIEW|DISABLE ROW LEVEL SECURITY/i);
 });

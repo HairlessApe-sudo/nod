@@ -50,7 +50,8 @@ export default async function EventPage({ params }: PageProps) {
     <Link href="/events" prefetch={false} className="mb-8 inline-flex min-h-11 items-center text-zinc-300 underline underline-offset-4">Back to events</Link>
     <PageHeader title={event.name} description={event.short_description ?? undefined}>
       <EventStatusBadge status={event.status} />
-      {event.status === "cancelled" || event.status === "completed" ? null : salesClosed ? <p role="status" className="inline-flex min-h-11 items-center rounded-lg border border-amber-400 px-4 font-semibold">Sold out — waitlist open</p> : <a href="#tickets" className="visitor-button">Choose tickets</a>}
+      {event.status === "cancelled" || event.status === "completed" ? null : salesClosed ? <p role="status" className="inline-flex min-h-11 items-center rounded-lg border border-amber-400 px-4 font-semibold">Sold out — waitlist open</p>
+        : salesOpen ? <a href="#tickets" className="visitor-button">Choose tickets</a> : <a href="#tickets" className="visitor-button visitor-button-secondary">Ticket information</a>}
     </PageHeader>
     <div className="mb-12 grid min-w-0 items-start gap-8 lg:grid-cols-[3fr_2fr]">
       <EventImage src={event.featured_image_url} alt={`Event image for ${event.name}`} className="aspect-[3/2] rounded-xl border border-zinc-800" />
@@ -73,7 +74,7 @@ export default async function EventPage({ params }: PageProps) {
     </section>}
     <section id="tickets" aria-labelledby="ticket-heading" className="mb-8 scroll-mt-6 border-t border-zinc-800 pt-10">
       <h2 id="ticket-heading" className="mb-3 text-3xl font-semibold tracking-tight">Tickets</h2>
-      <p className="mb-6 leading-7 text-zinc-300">Choose a ticket category and quantity, then add the players. No account needed.</p>
+      {salesOpen && !salesClosed && event.status === "published" && <p className="mb-6 leading-7 text-zinc-300">Choose a ticket category and quantity, then add the players. No account needed.</p>}
       {event.status === "cancelled" ? <EmptyState title="This event is cancelled" headingLevel={3}>No tickets are sold for this event. Ticket holders are contacted by the organisers.</EmptyState>
         : event.status === "completed" ? <EmptyState title="This event has finished" headingLevel={3}>Thanks to everyone who played! Check the events page for the next game day.</EmptyState>
         : !salesClosed && !salesOpen ? <EmptyState title="Online ticket sales open soon" headingLevel={3}>Tickets for this event are not on sale online yet. Keep an eye on this page.</EmptyState>

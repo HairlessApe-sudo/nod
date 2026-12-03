@@ -33,9 +33,9 @@ export function isoToAmsterdamLocal(iso: string): string {
   return local.toISOString().slice(0, 16);
 }
 
-const dateTime = new Intl.DateTimeFormat("nl-NL", { timeZone: NOD_TIME_ZONE, weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
-const timeOnly = new Intl.DateTimeFormat("nl-NL", { timeZone: NOD_TIME_ZONE, hour: "2-digit", minute: "2-digit" });
-const dayOnly = new Intl.DateTimeFormat("nl-NL", { timeZone: NOD_TIME_ZONE, weekday: "long", day: "numeric", month: "long" });
+const dateTime = new Intl.DateTimeFormat("en-GB", { timeZone: NOD_TIME_ZONE, weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+const timeOnly = new Intl.DateTimeFormat("en-GB", { timeZone: NOD_TIME_ZONE, hour: "2-digit", minute: "2-digit" });
+const dayOnly = new Intl.DateTimeFormat("en-GB", { timeZone: NOD_TIME_ZONE, weekday: "long", day: "numeric", month: "long" });
 const valid = (iso: unknown): iso is string => typeof iso === "string" && Number.isFinite(Date.parse(iso));
 export const formatDateTime = (iso: unknown) => (valid(iso) ? dateTime.format(new Date(iso)) : "—");
 export const formatTime = (iso: unknown) => (valid(iso) ? timeOnly.format(new Date(iso)) : "—");

@@ -58,8 +58,8 @@ export default function SiteHeader() {
           md:flex keeps the same navigation available on desktop. */}
       <nav id={menuId} aria-label="Primary navigation" className={`${menuOpen ? "flex" : "hidden"} w-full flex-col gap-1 md:flex md:w-auto md:flex-row md:flex-wrap md:items-center`}>
         {VISITOR_NAVIGATION.map(item => <Link key={item.href} href={item.href} prefetch={false} className={linkClass} onClick={closeMenu} aria-current={pathname === item.href || (item.href !== "/" && pathname?.startsWith(`${item.href}/`)) ? "page" : undefined}>{item.label}</Link>)}
-        <Link href="/account/tickets" prefetch={false} className={linkClass} onClick={closeMenu}>My tickets</Link>
-        <Link href="/account" prefetch={false} className={linkClass} onClick={closeMenu}>My account</Link>
+        {/* One personal page: tickets, QR codes, teams, programme and account actions. */}
+        <Link href="/account" prefetch={false} className={linkClass} onClick={closeMenu} aria-current={pathname === "/account" || pathname?.startsWith("/account/") ? "page" : undefined}>My NOD</Link>
         {!signedIn && !contextualAuth && <>
           <Link href="/login" prefetch={false} className={linkClass} onClick={closeMenu}>Log in</Link>
           <Link href="/signup" prefetch={false} className={linkClass} onClick={closeMenu}>Create account</Link>

@@ -46,7 +46,7 @@ export default async function CheckoutSuccessPage({ searchParams }: PageProps) {
           : "Check your confirmation email for ticket claim links. This page does not display personal details or claim tokens."}</p>
       </> : <p className="mt-6 leading-7 text-zinc-300">This confirmation is unavailable or this browser cannot verify access. Use the browser that completed checkout, check your confirmation email, or open your account for your tickets.</p>}
       <div className="mt-8 flex flex-wrap gap-3">
-        <Link href="/account" prefetch={false} className="visitor-button">My account</Link>
+        <Link href="/account" prefetch={false} className="visitor-button">My NOD</Link>
         <Link href="/" prefetch={false} className="visitor-button visitor-button-secondary">Return to NOD</Link>
       </div>
     </div>

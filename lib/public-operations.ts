@@ -11,7 +11,7 @@ const instant = (v: unknown): v is string => typeof v === "string" && Number.isF
 export async function loadPublishedSchedule(eventId: string): Promise<PublicScheduleItem[] | null> {
   try {
     const { data, error } = await supabase.from("event_schedule").select("id,title,description,starts_at,ends_at,location,event_schedule_teams(team_id)")
-      .eq("event_id", eventId).order("starts_at").order("sort_order").limit(200);
+      .eq("event_id", eventId).eq("published", true).order("starts_at").order("sort_order").limit(200);
     if (error || !Array.isArray(data)) return null;
     return data.filter(r => str(r.id, 64) && str(r.title, 120) && instant(r.starts_at)).map(r => ({
       id: r.id, title: r.title, description: str(r.description) ? r.description : null, startsAt: r.starts_at,
