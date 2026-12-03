@@ -8,6 +8,9 @@ import TicketSelector from "@/components/TicketSelector";
 import { loadEventDetail } from "@/lib/public-events";
 import { eventDateTime } from "@/lib/visitor-content";
 import WaitlistForm from "@/components/WaitlistForm";
+import { EventStatusBadge } from "@/components/EventStatusBadge";
+import { onlinePaymentsAvailable } from "@/lib/payment-config";
+import { developmentPaymentsEnabled } from "@/lib/checkout-security";
 import { loadAvailability, loadPublishedSchedule, siteUrl } from "@/lib/public-operations";
 import { formatDay, formatTime } from "@/lib/time";
 
@@ -34,10 +37,11 @@ export default async function EventPage({ params }: PageProps) {
   </main>;
   const { event, tickets } = result;
   const [availability, schedule] = await Promise.all([loadAvailability(event.id), loadPublishedSchedule(event.id)]);
-  const salesClosed = availability?.soldOut === true;
+  const salesClosed = event.status === "sold_out" || availability?.soldOut === true;
+  const salesOpen = onlinePaymentsAvailable() || developmentPaymentsEnabled();
   // Structured data only from fields actually known; no invented prices or performers.
   const jsonLd = { "@context": "https://schema.org", "@type": "Event", name: event.name, startDate: event.starts_at, ...(event.ends_at ? { endDate: event.ends_at } : {}),
-    eventStatus: "https://schema.org/EventScheduled", eventAttendanceMode: "https://schema.org/OfflineEventAttendanceMode",
+    eventStatus: event.status === "cancelled" ? "https://schema.org/EventCancelled" : "https://schema.org/EventScheduled", eventAttendanceMode: "https://schema.org/OfflineEventAttendanceMode",
     ...(event.short_description ? { description: event.short_description } : {}), ...(event.featured_image_url ? { image: [event.featured_image_url] } : {}),
     ...(event.location_name ? { location: { "@type": "Place", name: event.location_name, ...(event.location_address ? { address: event.location_address } : {}) } } : {}),
     organizer: { "@type": "Organization", name: "Nerds of Darts" } };
@@ -45,7 +49,8 @@ export default async function EventPage({ params }: PageProps) {
     <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd).replace(/</g, "\\u003c") }} />
     <Link href="/events" prefetch={false} className="mb-8 inline-flex min-h-11 items-center text-zinc-300 underline underline-offset-4">Back to events</Link>
     <PageHeader title={event.name} description={event.short_description ?? undefined}>
-      {salesClosed ? <p role="status" className="inline-flex min-h-11 items-center rounded-lg border border-amber-400 px-4 font-semibold">Sold out — waitlist open</p> : <a href="#tickets" className="visitor-button">Choose tickets</a>}
+      <EventStatusBadge status={event.status} />
+      {event.status === "cancelled" || event.status === "completed" ? null : salesClosed ? <p role="status" className="inline-flex min-h-11 items-center rounded-lg border border-amber-400 px-4 font-semibold">Sold out — waitlist open</p> : <a href="#tickets" className="visitor-button">Choose tickets</a>}
     </PageHeader>
     <div className="mb-12 grid min-w-0 items-start gap-8 lg:grid-cols-[3fr_2fr]">
       <EventImage src={event.featured_image_url} alt={`Event image for ${event.name}`} className="aspect-[3/2] rounded-xl border border-zinc-800" />
@@ -68,8 +73,11 @@ export default async function EventPage({ params }: PageProps) {
     </section>}
     <section id="tickets" aria-labelledby="ticket-heading" className="mb-8 scroll-mt-6 border-t border-zinc-800 pt-10">
       <h2 id="ticket-heading" className="mb-3 text-3xl font-semibold tracking-tight">Tickets</h2>
-      <p className="mb-6 leading-7 text-zinc-300">Choose a ticket category and quantity, then continue to player details. Online payments are not yet available on this replacement website.</p>
-      {tickets.status === "error" ? <ErrorState title="Tickets unavailable" headingLevel={3}>Ticket categories could not be loaded. Please try again later.</ErrorState>
+      <p className="mb-6 leading-7 text-zinc-300">Choose a ticket category and quantity, then add the players. No account needed.</p>
+      {event.status === "cancelled" ? <EmptyState title="This event is cancelled" headingLevel={3}>No tickets are sold for this event. Ticket holders are contacted by the organisers.</EmptyState>
+        : event.status === "completed" ? <EmptyState title="This event has finished" headingLevel={3}>Thanks to everyone who played! Check the events page for the next game day.</EmptyState>
+        : !salesClosed && !salesOpen ? <EmptyState title="Online ticket sales open soon" headingLevel={3}>Tickets for this event are not on sale online yet. Keep an eye on this page.</EmptyState>
+        : tickets.status === "error" ? <ErrorState title="Tickets unavailable" headingLevel={3}>Ticket categories could not be loaded. Please try again later.</ErrorState>
         : salesClosed ? <><EmptyState title="Sold out" headingLevel={3}>All places for this event are taken. Join the waitlist and we will contact you if places become available.</EmptyState><div className="mt-6"><WaitlistForm eventId={event.id} /></div></>
         : tickets.ticketTypes.length ? <TicketSelector eventId={event.id} ticketTypes={availability ? tickets.ticketTypes.filter(t => !availability.ticketTypes.some(a => a.id === t.id && a.soldOut)) : tickets.ticketTypes} />
         : <EmptyState title="Tickets currently unavailable" headingLevel={3}>No ticket categories are currently offered for selection. Check back later.</EmptyState>}

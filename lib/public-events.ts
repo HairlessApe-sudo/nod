@@ -6,7 +6,12 @@ export type PublicEvent = {
   short_description: string | null; description: string | null;
   location_name: string | null; location_address: string | null;
   featured_image_url: string | null; catering_included: boolean;
+  status: PublicEventStatus;
 };
+// Drafts are never public. Cancelled and completed events stay visible, clearly labelled, and can never sell.
+export const PUBLIC_EVENT_STATUSES = ["published", "sold_out", "cancelled", "completed"] as const;
+export type PublicEventStatus = (typeof PUBLIC_EVENT_STATUSES)[number];
+const publicStatus = (v: unknown): v is PublicEventStatus => (PUBLIC_EVENT_STATUSES as readonly unknown[]).includes(v);
 export type EventListState = { status: "loading" } | { status: "error" } | { status: "success"; events: PublicEvent[] };
 const EVENT_FIELDS = "id,name,slug,status,starts_at,ends_at,short_description,description,location_name,location_address,featured_image_url,catering_included";
 const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -16,14 +21,14 @@ const slugIsSafe = (value: unknown): value is string => typeof value === "string
   && value !== "." && value !== ".." && !/[\s/\\?#\u0000-\u001f\u007f]/.test(value);
 
 function publicEvent(value: unknown): PublicEvent | null {
-  if (!record(value) || value.status !== "published" || !text(value.id) || !text(value.name)
+  if (!record(value) || !publicStatus(value.status) || !text(value.id) || !text(value.name)
     || !slugIsSafe(value.slug) || !date(value.starts_at)) return null;
   return {
     id: value.id as string, name: value.name as string, slug: value.slug, starts_at: value.starts_at,
     ends_at: date(value.ends_at) ? value.ends_at : null,
     short_description: text(value.short_description), description: text(value.description),
     location_name: text(value.location_name), location_address: text(value.location_address),
-    featured_image_url: publicImageSource(value.featured_image_url), catering_included: value.catering_included === true,
+    featured_image_url: publicImageSource(value.featured_image_url), catering_included: value.catering_included === true, status: value.status,
   };
 }
 
@@ -54,12 +59,14 @@ export async function loadEventDetail(slug: string, now: Date = new Date()): Pro
   if (!Number.isFinite(now.getTime())) return { status: "error" };
   try {
     const { data, error } = await supabase.from("events").select(EVENT_FIELDS)
-      .eq("slug", slug).eq("status", "published").maybeSingle();
+      .eq("slug", slug).in("status", [...PUBLIC_EVENT_STATUSES]).maybeSingle();
     if (error) return { status: "error" };
-    if (!data || data.status !== "published" || data.slug !== slug) return { status: "not_found" };
+    if (!data || !publicStatus(data.status) || data.slug !== slug) return { status: "not_found" };
     const event = publicEvent(data);
     if (!event) return { status: "error" };
     let tickets: TicketListState = { status: "error" };
+    // Only published events offer ticket categories; other states never sell.
+    if (event.status !== "published") return { status: "success", event, tickets: { status: "success", ticketTypes: [] } };
     try {
       const { data: rows, error: ticketError } = await supabase.from("ticket_types")
         .select("id,event_id,active,name,description,price_cents,quantity_available,sales_start,sales_end,catering_included")
@@ -80,9 +87,9 @@ export async function loadUpcomingEvents(now: Date = new Date()): Promise<EventL
   if (!Number.isFinite(now.getTime())) return { status: "error" };
   try {
     const { data, error } = await supabase.from("events").select(EVENT_FIELDS)
-      .eq("status", "published").gte("starts_at", now.toISOString()).order("starts_at", { ascending: true });
+      .in("status", ["published", "sold_out", "cancelled"]).gte("starts_at", now.toISOString()).order("starts_at", { ascending: true });
     if (error || !Array.isArray(data)) return { status: "error" };
-    const events = data.map(publicEvent).filter((event): event is PublicEvent => event !== null && Date.parse(event.starts_at) >= now.getTime());
+    const events = data.map(publicEvent).filter((event): event is PublicEvent => event !== null && event.status !== "completed" && Date.parse(event.starts_at) >= now.getTime());
     events.sort((a, b) => Date.parse(a.starts_at) - Date.parse(b.starts_at) || a.name.localeCompare(b.name));
     return { status: "success", events };
   } catch { return { status: "error" }; }

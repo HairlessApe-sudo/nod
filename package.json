@@ -10,7 +10,8 @@
     "test": "node --test",
     "typecheck": "tsc --noEmit --incremental false",
     "test:local:check": "node scripts/run-local-ownership-tests.mjs --check",
-    "test:db": "node --test --test-concurrency=1 \"tests/db/*.test.mjs\""
+    "test:db": "node --test --test-concurrency=1 \"tests/db/*.test.mjs\"",
+    "assets:fetch": "node scripts/fetch-nod-assets.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.117.2",

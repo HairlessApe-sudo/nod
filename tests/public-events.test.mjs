@@ -13,6 +13,7 @@ test('visitor discovery returns only upcoming published events in chronological 
   const fixture = publicClient({ error: null, data: [
     { ...EVENT, id: 'later', slug: 'later', starts_at: '2030-03-01T10:00:00Z' },
     { ...EVENT, id: 'draft', slug: 'draft', status: 'draft' },
+    { ...EVENT, id: 'done', slug: 'done', status: 'completed' },
     { ...EVENT, id: 'past', slug: 'past', starts_at: '2029-12-01T10:00:00Z' },
     EVENT,
   ] });
@@ -20,7 +21,8 @@ test('visitor discovery returns only upcoming published events in chronological 
   const result = await module.loadUpcomingEvents(NOW);
   assert.equal(result.status, 'success');
   assert.deepEqual(Array.from(result.events, e => e.slug), ['synthetic-event', 'later']);
-  assert.ok(fixture.calls.some(c => c[0] === 'eq' && c[1] === 'status' && c[2] === 'published'));
+  // NOD-19: sold-out and cancelled upcoming events stay listed (labelled); drafts and finished events never.
+  assert.ok(fixture.calls.some(c => c[0] === 'in' && c[1] === 'status' && JSON.stringify(c[2]) === JSON.stringify(['published', 'sold_out', 'cancelled'])));
   assert.ok(fixture.calls.some(c => c[0] === 'gte' && c[1] === 'starts_at' && c[2] === NOW.toISOString()));
   assert.ok(fixture.calls.some(c => c[0] === 'order' && c[1] === 'starts_at' && c[2].ascending === true));
   assert.doesNotMatch(fixture.calls.find(c => c[0] === 'select')[1], /\*|capacity|profiles|people|orders|claim_token/);

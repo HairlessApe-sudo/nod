@@ -20,7 +20,7 @@ export function publicClient(...responses) {
     const response = responses[index++];
     calls.push(['from', table]);
     const query = {};
-    for (const method of ['select', 'eq', 'gte', 'order', 'maybeSingle']) query[method] = (...args) => {
+    for (const method of ['select', 'eq', 'in', 'gte', 'order', 'maybeSingle']) query[method] = (...args) => {
       calls.push([method, ...args]); return query;
     };
     query.then = (resolve, reject) => (response instanceof Error ? Promise.reject(response) : Promise.resolve(response)).then(resolve, reject);
