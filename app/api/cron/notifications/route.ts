@@ -16,20 +16,27 @@ function authorized(request: NextRequest): boolean {
 }
 
 // Daily: queue registration reminders, apply the 30-day dietary retention, deliver the outbox.
-// Without explicit email activation every claimed message is marked "suppressed" (never sent).
+// Without explicit email activation nothing is claimed or discarded: messages stay queued
+// ("held") and the sweep expires or cancels any that become outdated, so enabling email
+// later only ever sends notifications that are still correct.
 export async function GET(request: NextRequest) {
   if (!authorized(request)) return json({ error: "Unauthorized." }, 401);
   try {
     const now = new Date().toISOString();
     const queued = await supabaseAdmin.rpc("nod_queue_registration_reminders", { p_now: now });
     const retention = await supabaseAdmin.rpc("nod_purge_expired_dietary", { p_now: now, p_apply: true });
-    const claimed = await supabaseAdmin.rpc("nod_claim_outbox", { p_limit: 25 });
-    if (queued.error || retention.error || claimed.error) return json({ error: "Notification processing unavailable." }, 503);
-    const deliver = emailDeliveryEnabled();
+    if (queued.error || retention.error) return json({ error: "Notification processing unavailable." }, 503);
     const site = process.env.NEXT_PUBLIC_SITE_URL ?? "";
+    const base = { success: true, queued: queued.data?.queued ?? 0, dietaryCleared: retention.data?.tickets ?? 0 };
+    if (!emailDeliveryEnabled() || !site) {
+      const sweep = await supabaseAdmin.rpc("nod_sweep_outbox", { p_now: now });
+      if (sweep.error) return json({ error: "Notification processing unavailable." }, 503);
+      return json({ ...base, delivery: "disabled", held: sweep.data?.pending ?? 0, expired: sweep.data?.expired ?? 0, cancelled: sweep.data?.cancelled ?? 0, sent: 0 });
+    }
+    const claimed = await supabaseAdmin.rpc("nod_claim_outbox", { p_limit: 25 });
+    if (claimed.error) return json({ error: "Notification processing unavailable." }, 503);
     let sent = 0, suppressed = 0, failed = 0;
     for (const m of (claimed.data?.messages ?? []) as { id: number; kind: string; to: string; payload: Record<string, unknown>; ticketId: string | null; dedupeKey: string }[]) {
-      if (!deliver || !site) { await supabaseAdmin.rpc("nod_finish_outbox", { p_id: m.id, p_status: "suppressed", p_error: "email delivery not enabled" }); suppressed++; continue; }
       let ticketLink: string | null = null;
       if (m.kind === "registration_reminder" && m.ticketId) {
         const link = await supabaseAdmin.rpc("nod_issue_ticket_link_for_delivery", { p_ticket_id: m.ticketId });
@@ -45,6 +52,6 @@ export async function GET(request: NextRequest) {
         if (r.ok) sent++; else failed++;
       } catch { await supabaseAdmin.rpc("nod_finish_outbox", { p_id: m.id, p_status: "failed", p_error: "network error" }); failed++; }
     }
-    return json({ success: true, queued: queued.data?.queued ?? 0, dietaryCleared: retention.data?.tickets ?? 0, sent, suppressed, failed });
+    return json({ ...base, delivery: "enabled", sent, suppressed, failed });
   } catch { return json({ error: "Notification processing unavailable." }, 503); }
 }

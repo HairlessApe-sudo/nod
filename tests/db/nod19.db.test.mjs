@@ -199,3 +199,63 @@ test('organiser overview lists actionable counts for upcoming events', { skip },
   for (const k of ['sold', 'held', 'participants', 'incompleteRegistrations', 'withoutTeam', 'unpublishedProgramme', 'paymentsNeedingAttention']) assert.equal(typeof mine[k], 'number', k);
   assert.equal(mine.sold, 8);
 });
+
+test('archiving hides only finished or cancelled events from the public, reversibly and audited', { skip }, async () => {
+  const e = await seedEvent(db.pool, { status: 'published' });
+  await assert.rejects(rpc('nod_ops_archive_event', organiser, e.eventId, true), code('NOD81'), 'live events cannot be archived');
+  await assert.rejects(rpc('nod_ops_archive_event', outsider, e.eventId, true), code('NOD80'));
+  await db.pool.query(`UPDATE public.events SET status = 'completed' WHERE id = $1`, [e.eventId]);
+  const visible = async () => (await asRole(db.pool, 'anon', null, c => c.query('SELECT 1 FROM public.events WHERE id = $1', [e.eventId]))).rowCount === 1;
+  assert.equal(await visible(), true, 'completed events stay public');
+  assert.equal((await rpc('nod_ops_archive_event', organiser, e.eventId, true)).archived, true);
+  assert.equal(await visible(), false, 'archived events are hidden');
+  await assert.rejects(asRole(db.pool, 'authenticated', outsider, c => c.query('UPDATE public.events SET archived_at = NULL WHERE id = $1', [e.eventId])), code('42501'));
+  await rpc('nod_ops_archive_event', organiser, e.eventId, false);
+  assert.equal(await visible(), true, 'un-archiving restores visibility');
+  await rpc('nod_ops_archive_event', organiser, e.eventId, true);
+  await db.pool.query(`UPDATE public.events SET status = 'published' WHERE id = $1`, [e.eventId]);
+  assert.equal((await db.pool.query('SELECT archived_at FROM public.events WHERE id = $1', [e.eventId])).rows[0].archived_at, null, 'reopening un-archives');
+  const audit = await db.pool.query(`SELECT action FROM nod_ops_private.audit_log WHERE event_id = $1 AND action LIKE 'event.%archived' ORDER BY id`, [e.eventId]);
+  assert.deepEqual(audit.rows.map(r => r.action), ['event.archived', 'event.unarchived', 'event.archived']);
+});
+
+// Runs last: it moves the sweep clock forward, which expires other events' queued messages too.
+test('notifications are held while delivery is off and expire or cancel once outdated, never sent stale', { skip }, async () => {
+  const e = await seedEvent(db.pool, { startsInDays: 10, types: [{ name: 'P', price: 2000, qty: 10 }] });
+  const d = await draft(db.pool, e.eventId, [{ ticketTypeId: e.ticketTypes[0], quantity: 2 }]);
+  await pay(db.pool, d.orderId, { amount: d.totalCents });
+  await db.pool.query(`INSERT INTO nod_ops_private.event_settings(event_id, require_phone) VALUES ($1, true)
+    ON CONFLICT (event_id) DO UPDATE SET require_phone = true`, [e.eventId]); // phone missing => registration incomplete
+  const { rows: [ev2] } = await db.pool.query('SELECT starts_at, ends_at FROM public.events WHERE id = $1', [e.eventId]);
+  const counts = async () => Object.fromEntries((await db.pool.query(`SELECT kind || ':' || status k, count(*)::int n FROM nod_ops_private.email_outbox
+    WHERE event_id = $1 GROUP BY 1`, [e.eventId])).rows.map(r => [r.k, r.n]));
+  assert.equal((await rpc('nod_queue_registration_reminders', new Date().toISOString())).queued, 2, '14-day reminders');
+  assert.equal((await rpc('nod_ops_notify_event', organiser, e.eventId, 'event_update', 'Programme published')).queued, 1);
+  // Delivery disabled: the cron only sweeps. Valid messages stay pending (held), nothing is discarded.
+  const held = await rpc('nod_sweep_outbox', new Date().toISOString());
+  assert.ok(held.pending >= 3);
+  assert.deepEqual(await counts(), { 'registration_reminder:pending': 2, 'event_update:pending': 1 });
+  const exp = (await db.pool.query(`SELECT kind, expires_at FROM nod_ops_private.email_outbox WHERE event_id = $1`, [e.eventId])).rows;
+  assert.ok(exp.every(r => r.expires_at.getTime() === (r.kind === 'registration_reminder' ? ev2.starts_at : ev2.ends_at).getTime()), 'expiry recorded per kind');
+  // Three days out: the newer 3-day reminder supersedes the held 14-day one (one reminder per ticket, never a burst).
+  assert.equal((await rpc('nod_queue_registration_reminders', new Date(ev2.starts_at.getTime() - 2 * 864e5).toISOString())).queued, 2);
+  assert.deepEqual(await counts(), { 'registration_reminder:pending': 2, 'registration_reminder:cancelled': 2, 'event_update:pending': 1 });
+  // A cancellation notice for an event that is reinstated before delivery is withdrawn.
+  await db.pool.query(`UPDATE public.events SET status = 'cancelled' WHERE id = $1`, [e.eventId]);
+  assert.equal((await rpc('nod_ops_notify_event', organiser, e.eventId, 'event_cancelled', 'Cancelled')).queued, 1);
+  await db.pool.query(`UPDATE public.events SET status = 'published' WHERE id = $1`, [e.eventId]);
+  await rpc('nod_sweep_outbox', new Date().toISOString());
+  assert.equal((await counts())['event_cancelled:cancelled'], 1);
+  // Organisers cannot queue notices about events that have already started/ended.
+  const past = await seedEvent(db.pool, { startsInDays: -1 });
+  await assert.rejects(rpc('nod_ops_notify_event', organiser, past.eventId, 'event_update', 'Too late'), code('NOD81'));
+  // Event starts: reminders expire; the programme update lives until the event ends, then expires.
+  await rpc('nod_sweep_outbox', new Date(ev2.starts_at.getTime() + 6e4).toISOString());
+  assert.equal((await counts())['registration_reminder:expired'], 2);
+  assert.equal((await counts())['event_update:pending'], 1);
+  await rpc('nod_sweep_outbox', new Date(ev2.ends_at.getTime() + 6e4).toISOString());
+  assert.deepEqual(await counts(), { 'registration_reminder:cancelled': 2, 'registration_reminder:expired': 2, 'event_update:expired': 1, 'event_cancelled:cancelled': 1 });
+  // Enabling delivery later: the claim re-validates and hands out nothing outdated for this event.
+  const claim = await rpc('nod_claim_outbox', 50);
+  assert.equal(claim.messages.some(m => m.payload?.eventSlug === e.slug), false);
+});

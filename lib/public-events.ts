@@ -9,10 +9,13 @@ export type PublicEvent = {
   status: PublicEventStatus;
 };
 // Drafts are never public. Cancelled and completed events stay visible, clearly labelled, and can never sell.
+// Archived events (events.archived_at set by an organiser) are hidden by RLS and by the queries below.
 export const PUBLIC_EVENT_STATUSES = ["published", "sold_out", "cancelled", "completed"] as const;
 export type PublicEventStatus = (typeof PUBLIC_EVENT_STATUSES)[number];
 const publicStatus = (v: unknown): v is PublicEventStatus => (PUBLIC_EVENT_STATUSES as readonly unknown[]).includes(v);
-export type EventListState = { status: "loading" } | { status: "error" } | { status: "success"; events: PublicEvent[] };
+// events: upcoming (published, sold out, cancelled) in date order. past: completed events, newest first.
+export type EventListState = { status: "loading" } | { status: "error" } | { status: "success"; events: PublicEvent[]; past: PublicEvent[] };
+export const PAST_EVENT_LIMIT = 24;
 const EVENT_FIELDS = "id,name,slug,status,starts_at,ends_at,short_description,description,location_name,location_address,featured_image_url,catering_included";
 const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const text = (value: unknown): string | null => typeof value === "string" && value.trim() ? value : null;
@@ -59,7 +62,7 @@ export async function loadEventDetail(slug: string, now: Date = new Date()): Pro
   if (!Number.isFinite(now.getTime())) return { status: "error" };
   try {
     const { data, error } = await supabase.from("events").select(EVENT_FIELDS)
-      .eq("slug", slug).in("status", [...PUBLIC_EVENT_STATUSES]).maybeSingle();
+      .eq("slug", slug).in("status", [...PUBLIC_EVENT_STATUSES]).is("archived_at", null).maybeSingle();
     if (error) return { status: "error" };
     if (!data || !publicStatus(data.status) || data.slug !== slug) return { status: "not_found" };
     const event = publicEvent(data);
@@ -83,14 +86,26 @@ export async function loadEventDetail(slug: string, now: Date = new Date()): Pro
 
 // Publishable client + existing RLS, never privileged visitor reads. Projections
 // and defensive checks are additional safeguards, not replacements for RLS.
-export async function loadUpcomingEvents(now: Date = new Date()): Promise<EventListState> {
+// Upcoming events are required; past (completed) events are best-effort so a failure
+// there never hides the upcoming programme.
+export async function loadPublicEvents(now: Date = new Date()): Promise<EventListState> {
   if (!Number.isFinite(now.getTime())) return { status: "error" };
+  let events: PublicEvent[];
   try {
     const { data, error } = await supabase.from("events").select(EVENT_FIELDS)
-      .in("status", ["published", "sold_out", "cancelled"]).gte("starts_at", now.toISOString()).order("starts_at", { ascending: true });
+      .in("status", ["published", "sold_out", "cancelled"]).is("archived_at", null).gte("starts_at", now.toISOString()).order("starts_at", { ascending: true });
     if (error || !Array.isArray(data)) return { status: "error" };
-    const events = data.map(publicEvent).filter((event): event is PublicEvent => event !== null && event.status !== "completed" && Date.parse(event.starts_at) >= now.getTime());
+    events = data.map(publicEvent).filter((event): event is PublicEvent => event !== null && event.status !== "completed" && Date.parse(event.starts_at) >= now.getTime());
     events.sort((a, b) => Date.parse(a.starts_at) - Date.parse(b.starts_at) || a.name.localeCompare(b.name));
-    return { status: "success", events };
   } catch { return { status: "error" }; }
+  let past: PublicEvent[] = [];
+  try {
+    const { data, error } = await supabase.from("events").select(EVENT_FIELDS)
+      .eq("status", "completed").is("archived_at", null).order("starts_at", { ascending: false }).limit(PAST_EVENT_LIMIT);
+    if (!error && Array.isArray(data)) {
+      past = data.map(publicEvent).filter((event): event is PublicEvent => event !== null && event.status === "completed").slice(0, PAST_EVENT_LIMIT);
+      past.sort((a, b) => Date.parse(b.starts_at) - Date.parse(a.starts_at) || a.name.localeCompare(b.name));
+    }
+  } catch { /* Past events are optional; never block the upcoming listing. */ }
+  return { status: "success", events, past };
 }

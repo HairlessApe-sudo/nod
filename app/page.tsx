@@ -1,7 +1,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import { EventList } from "@/components/EventList";
-import { loadUpcomingEvents } from "@/lib/public-events";
+import { loadPublicEvents } from "@/lib/public-events";
 import { SITE, VISITOR_ASSETS } from "@/lib/visitor-content";
 import { nodAsset } from "@/lib/nod-assets";
 
@@ -17,7 +17,7 @@ const FAQ = [
 ];
 
 export default async function Home() {
-  const events = await loadUpcomingEvents();
+  const events = await loadPublicEvents();
   const banner = nodAsset("banner"), photo = nodAsset("event-photo");
   return <main className="visitor-container">
     <section className="grid items-center gap-10 py-12 sm:py-16 lg:grid-cols-2 lg:gap-16">

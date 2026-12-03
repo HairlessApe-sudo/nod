@@ -17,7 +17,8 @@ test('event card renders public date, safe detail navigation and missing-image f
   assert.match(html, /&lt;Synthetic event&gt;/);
   assert.match(html, /href="\/events\/synthetic-event"/);
   assert.match(html, /Amsterdam/);
-  assert.match(html, /Event image placeholder/);
+  // Missing event artwork falls back to the clearly generic NOD photo (or the neutral placeholder without assets).
+  assert.match(html, /Generic Nerds of Darts gameplay photo|Event image placeholder/);
   assert.match(html, /Location not provided/);
   assert.doesNotMatch(html, /undefined|null|100 available|100 places|<Synthetic/);
 });

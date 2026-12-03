@@ -80,11 +80,40 @@ REVOKE ALL ON FUNCTION nod_admin_private.authorize(uuid), nod_ops_private.role_a
 -- =====================================================================================
 -- 3. Public event states: published, sold out, cancelled and completed events are publicly
 --    visible (clearly labelled by the website); drafts stay private. Checkout still accepts
---    only 'published' (A09), so other states can never sell tickets.
+--    only 'published' (A09), so other states can never sell tickets. Organisers can archive
+--    a completed or cancelled event (archived_at), which hides it from the public site
+--    without changing its status or any of its records; archiving is reversible.
 -- =====================================================================================
+ALTER TABLE public.events ADD COLUMN archived_at timestamptz;
+-- Only finished or cancelled events stay archived: reopening an event (any other status) un-archives it.
+CREATE FUNCTION nod_ops_private.events_archive_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path = '' AS $fn$
+BEGIN
+  IF NEW.archived_at IS NOT NULL AND NEW.status::text NOT IN ('completed','cancelled') THEN NEW.archived_at := NULL; END IF;
+  RETURN NEW;
+END $fn$;
+CREATE TRIGGER events_archive_guard BEFORE INSERT OR UPDATE OF status, archived_at ON public.events
+  FOR EACH ROW EXECUTE FUNCTION nod_ops_private.events_archive_guard();
 DROP POLICY "Public can view published events" ON public.events;
 CREATE POLICY "Public can view public events" ON public.events FOR SELECT TO anon, authenticated
-  USING (status IN ('published','sold_out','completed','cancelled'));
+  USING (status IN ('published','sold_out','completed','cancelled') AND archived_at IS NULL);
+
+CREATE FUNCTION public.nod_ops_archive_event(p_actor_id uuid, p_event_id uuid, p_archived boolean)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
+DECLARE e public.events%ROWTYPE;
+BEGIN
+  PERFORM nod_ops_private.authorize(p_actor_id, 'events.manage');
+  SELECT x.* INTO e FROM public.events x WHERE x.id = p_event_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION USING ERRCODE='NOD83', MESSAGE='Not found'; END IF;
+  IF p_archived IS NULL OR (p_archived AND e.status::text NOT IN ('completed','cancelled')) THEN
+    RAISE EXCEPTION USING ERRCODE='NOD81', MESSAGE='Invalid input';
+  END IF;
+  IF p_archived IS DISTINCT FROM (e.archived_at IS NOT NULL) THEN
+    UPDATE public.events x SET archived_at = CASE WHEN p_archived THEN pg_catalog.clock_timestamp() END WHERE x.id = p_event_id;
+    PERFORM nod_ops_private.audit(p_actor_id, CASE WHEN p_archived THEN 'event.archived' ELSE 'event.unarchived' END, p_event_id, 'event', p_event_id::text, '{}'::jsonb);
+  END IF;
+  RETURN pg_catalog.jsonb_build_object('success', true, 'archived', p_archived);
+END $fn$;
 
 -- =====================================================================================
 -- 4. Team planner: proposals (unlocked) can be regenerated; confirmation locks them.
@@ -375,7 +404,11 @@ END $fn$;
 
 -- =====================================================================================
 -- 8. Notification outbox (deduplicated) + registration reminders. Delivery is done by the
---    app's cron route only when email delivery is explicitly enabled; otherwise suppressed.
+--    app's cron route only when email delivery is explicitly enabled. While delivery is
+--    disabled, messages are HELD as 'pending' (never discarded for that reason). Every
+--    message carries an expiry, and a sweep (run on every cron pass and again immediately
+--    before each claim) marks stale messages 'expired' and no-longer-accurate messages
+--    'cancelled', so enabling email later never sends outdated notifications.
 --    Payloads hold no dietary data; subjects never contain personal details.
 -- =====================================================================================
 ALTER TABLE nod_ops_private.event_settings
@@ -390,13 +423,60 @@ CREATE TABLE nod_ops_private.email_outbox (
   event_id uuid REFERENCES public.events(id) ON DELETE CASCADE,
   ticket_id uuid REFERENCES public.tickets(id) ON DELETE CASCADE,
   payload jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (pg_catalog.octet_length(payload::text) <= 4000),
-  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','processing','sent','failed','suppressed','cancelled')),
+  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','processing','sent','failed','suppressed','cancelled','expired')),
+  expires_at timestamptz NOT NULL,
   attempts integer NOT NULL DEFAULT 0, last_error text CHECK (pg_catalog.char_length(last_error) <= 300),
   created_at timestamptz NOT NULL DEFAULT pg_catalog.clock_timestamp(), sent_at timestamptz, locked_until timestamptz
 );
 CREATE INDEX email_outbox_pending_idx ON nod_ops_private.email_outbox(status, created_at);
 ALTER TABLE nod_ops_private.email_outbox ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON nod_ops_private.email_outbox FROM PUBLIC, anon, authenticated, service_role;
+
+-- Expire and cancel pending messages that would no longer be correct to send. Rules:
+--   expired:   past expires_at, or the event has started (reminders, cancellation notices)
+--              or ended (programme updates) by its CURRENT dates.
+--   cancelled: reminder whose registration is complete, ticket no longer valid or event no
+--              longer active, or superseded by a newer pending reminder for the same ticket;
+--              cancellation notice for an event that is no longer cancelled; programme update
+--              for an event that is no longer published/sold out, or for a recipient who no
+--              longer holds a paid order; any ticket-bound message whose ticket is not valid.
+CREATE FUNCTION nod_ops_private.sweep_outbox(p_now timestamptz)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
+DECLARE v_exp integer; v_can integer; v_pending integer;
+BEGIN
+  -- Serialise outbox maintenance (sweeps and claims) so concurrent runs cannot deadlock.
+  PERFORM pg_catalog.pg_advisory_xact_lock(7240019001);
+  UPDATE nod_ops_private.email_outbox x SET status = 'expired', locked_until = NULL, last_error = 'expired before delivery'
+  WHERE x.status = 'pending' AND (x.expires_at <= p_now OR EXISTS (SELECT 1 FROM public.events e WHERE e.id = x.event_id AND
+    CASE WHEN x.kind IN ('registration_reminder','event_cancelled') THEN e.starts_at <= p_now
+         ELSE COALESCE(e.ends_at, e.starts_at + interval '1 day') <= p_now END));
+  GET DIAGNOSTICS v_exp = ROW_COUNT;
+  UPDATE nod_ops_private.email_outbox x SET status = 'cancelled', locked_until = NULL, last_error = 'no longer applicable'
+  WHERE x.status = 'pending' AND (
+       (x.kind = 'registration_reminder' AND (
+          EXISTS (SELECT 1 FROM nod_ops_private.email_outbox y WHERE y.ticket_id = x.ticket_id AND y.kind = 'registration_reminder'
+                  AND y.status = 'pending' AND y.id > x.id)
+          OR NOT EXISTS (SELECT 1 FROM public.tickets t JOIN public.events e ON e.id = t.event_id LEFT JOIN nod_ops_private.event_settings s ON s.event_id = e.id
+                  WHERE t.id = x.ticket_id AND e.status::text IN ('published','sold_out') AND t.status::text = 'valid'
+                  AND NOT nod_ops_private.registration_complete(t, s))))
+    OR (x.kind = 'event_cancelled' AND NOT EXISTS (SELECT 1 FROM public.events e WHERE e.id = x.event_id AND e.status::text = 'cancelled'))
+    OR (x.kind = 'event_update' AND (
+          NOT EXISTS (SELECT 1 FROM public.events e WHERE e.id = x.event_id AND e.status::text IN ('published','sold_out'))
+          OR NOT EXISTS (SELECT 1 FROM public.orders o WHERE o.inventory_event_id = x.event_id AND o.status::text = 'paid'
+                  AND pg_catalog.lower(o.customer_email) = x.recipient_email)))
+    OR (x.ticket_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.tickets t WHERE t.id = x.ticket_id AND t.status::text IN ('valid','checked_in'))));
+  GET DIAGNOSTICS v_can = ROW_COUNT;
+  SELECT COUNT(*) INTO v_pending FROM nod_ops_private.email_outbox x WHERE x.status = 'pending';
+  RETURN pg_catalog.jsonb_build_object('success', true, 'expired', v_exp, 'cancelled', v_can, 'pending', v_pending);
+END $fn$;
+
+-- Cron entry point while delivery is disabled (and before claiming): tidy the queue, report what is held.
+CREATE FUNCTION public.nod_sweep_outbox(p_now timestamptz)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
+BEGIN
+  IF p_now IS NULL OR NOT pg_catalog.isfinite(p_now) THEN RAISE EXCEPTION USING ERRCODE='NOD81', MESSAGE='Invalid input'; END IF;
+  RETURN nod_ops_private.sweep_outbox(p_now);
+END $fn$;
 
 -- Queue reminders for incomplete registrations of upcoming, active events at each configured offset.
 CREATE FUNCTION public.nod_queue_registration_reminders(p_now timestamptz)
@@ -413,16 +493,14 @@ BEGIN
     WHERE e.status::text IN ('published','sold_out') AND t.status::text = 'valid' AND e.starts_at > p_now
       AND e.starts_at - pg_catalog.make_interval(days => d.day) <= p_now
       AND NOT nod_ops_private.registration_complete(t, s))
-  INSERT INTO nod_ops_private.email_outbox(dedupe_key, kind, recipient_email, event_id, ticket_id, payload)
+  INSERT INTO nod_ops_private.email_outbox(dedupe_key, kind, recipient_email, event_id, ticket_id, payload, expires_at)
     SELECT 'registration_reminder:' || ticket_id || ':' || day, 'registration_reminder', pg_catalog.lower(email), event_id, ticket_id,
-      pg_catalog.jsonb_build_object('eventName', event_name, 'eventSlug', slug, 'startsAt', starts_at)
+      pg_catalog.jsonb_build_object('eventName', event_name, 'eventSlug', slug, 'startsAt', starts_at), starts_at
     FROM due WHERE email IS NOT NULL AND email ~ '^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$'
   ON CONFLICT (dedupe_key) DO NOTHING;
   GET DIAGNOSTICS v = ROW_COUNT;
-  -- Reminders stop once registration is complete or the event is cancelled.
-  UPDATE nod_ops_private.email_outbox x SET status = 'cancelled' WHERE x.status = 'pending' AND x.kind = 'registration_reminder'
-    AND EXISTS (SELECT 1 FROM public.tickets t JOIN public.events e ON e.id = t.event_id LEFT JOIN nod_ops_private.event_settings s ON s.event_id = e.id
-      WHERE t.id = x.ticket_id AND (e.status::text NOT IN ('published','sold_out') OR t.status::text <> 'valid' OR nod_ops_private.registration_complete(t, s)));
+  -- Reminders stop once registration is complete or the event is cancelled; only the newest is kept.
+  PERFORM nod_ops_private.sweep_outbox(p_now);
   RETURN pg_catalog.jsonb_build_object('success', true, 'queued', v);
 END $fn$;
 
@@ -436,9 +514,14 @@ BEGIN
   IF p_kind NOT IN ('event_cancelled','event_update') OR pg_catalog.char_length(v_msg) NOT BETWEEN 1 AND 2000 OR (p_kind = 'event_cancelled' AND e.status::text <> 'cancelled') THEN
     RAISE EXCEPTION USING ERRCODE='NOD81', MESSAGE='Invalid input';
   END IF;
-  INSERT INTO nod_ops_private.email_outbox(dedupe_key, kind, recipient_email, event_id, payload)
+  -- A notice about an event that has already started (cancellation) or ended (update) is never useful.
+  IF (CASE WHEN p_kind = 'event_cancelled' THEN e.starts_at ELSE COALESCE(e.ends_at, e.starts_at + interval '1 day') END) <= pg_catalog.clock_timestamp() THEN
+    RAISE EXCEPTION USING ERRCODE='NOD81', MESSAGE='Invalid input';
+  END IF;
+  INSERT INTO nod_ops_private.email_outbox(dedupe_key, kind, recipient_email, event_id, payload, expires_at)
     SELECT DISTINCT ON (pg_catalog.lower(o.customer_email)) p_kind || ':' || p_event_id || ':' || v_batch || ':' || pg_catalog.lower(o.customer_email), p_kind,
-      pg_catalog.lower(o.customer_email), p_event_id, pg_catalog.jsonb_build_object('eventName', e.name, 'eventSlug', e.slug, 'startsAt', e.starts_at, 'message', v_msg)
+      pg_catalog.lower(o.customer_email), p_event_id, pg_catalog.jsonb_build_object('eventName', e.name, 'eventSlug', e.slug, 'startsAt', e.starts_at, 'message', v_msg),
+      CASE WHEN p_kind = 'event_cancelled' THEN e.starts_at ELSE COALESCE(e.ends_at, e.starts_at + interval '1 day') END
     FROM public.orders o WHERE o.inventory_event_id = p_event_id AND o.status::text = 'paid'
   ON CONFLICT (dedupe_key) DO NOTHING;
   GET DIAGNOSTICS v = ROW_COUNT;
@@ -451,8 +534,14 @@ CREATE FUNCTION public.nod_claim_outbox(p_limit integer)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
 DECLARE v jsonb;
 BEGIN
-  WITH c AS (SELECT x.id FROM nod_ops_private.email_outbox x WHERE (x.status = 'pending' OR (x.status = 'processing' AND x.locked_until < pg_catalog.clock_timestamp()))
-      AND x.attempts < 5 ORDER BY x.created_at LIMIT LEAST(GREATEST(COALESCE(p_limit,10),1),50) FOR UPDATE SKIP LOCKED),
+  -- Re-validate everything immediately before claiming: nothing stale or superseded is ever handed out.
+  -- Expired leases are returned to 'pending' first so they are re-validated too.
+  PERFORM pg_catalog.pg_advisory_xact_lock(7240019001);
+  UPDATE nod_ops_private.email_outbox x SET status = 'pending', locked_until = NULL
+    WHERE x.status = 'processing' AND x.locked_until < pg_catalog.clock_timestamp();
+  PERFORM nod_ops_private.sweep_outbox(pg_catalog.clock_timestamp());
+  WITH c AS (SELECT x.id FROM nod_ops_private.email_outbox x WHERE x.status = 'pending'
+      AND x.attempts < 5 AND x.expires_at > pg_catalog.clock_timestamp() ORDER BY x.created_at LIMIT LEAST(GREATEST(COALESCE(p_limit,10),1),50) FOR UPDATE SKIP LOCKED),
   u AS (UPDATE nod_ops_private.email_outbox x SET status = 'processing', attempts = x.attempts + 1, locked_until = pg_catalog.clock_timestamp() + interval '10 minutes'
     FROM c WHERE x.id = c.id RETURNING x.id, x.kind, x.recipient_email, x.payload, x.ticket_id, x.dedupe_key)
   SELECT COALESCE(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('id', u.id, 'kind', u.kind, 'to', u.recipient_email, 'payload', u.payload,
@@ -537,7 +626,8 @@ BEGIN
       'paymentsNeedingAttention', (SELECT COUNT(*) FROM public.orders o WHERE o.inventory_event_id = e.id AND o.inventory_state = 'payment_review'),
       'ticketTypes', (SELECT COUNT(*) FROM public.ticket_types tt WHERE tt.event_id = e.id AND tt.active)) x
     FROM public.events e WHERE COALESCE(e.ends_at, e.starts_at) >= v_at - interval '1 day' AND e.status::text <> 'completed') q),
-    'paymentsNeedingAttention', (SELECT COUNT(*) FROM public.orders o WHERE o.inventory_state = 'payment_review'));
+    'paymentsNeedingAttention', (SELECT COUNT(*) FROM public.orders o WHERE o.inventory_state = 'payment_review'),
+    'emailsWaiting', (SELECT COUNT(*) FROM nod_ops_private.email_outbox x WHERE x.status = 'pending'));
 END $fn$;
 
 -- ---------------------------------------------------------------- privileges for NOD-19 functions
@@ -546,7 +636,7 @@ DO $grants$
 DECLARE f regprocedure;
 BEGIN
   FOR f IN SELECT p.oid::regprocedure FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-    WHERE n.nspname = 'public' AND p.proname IN ('nod_ops_setup_teams','nod_ops_regenerate_teams','nod_ops_confirm_teams','nod_ops_duplicate_event',
+    WHERE n.nspname = 'public' AND p.proname IN ('nod_ops_archive_event','nod_sweep_outbox','nod_ops_setup_teams','nod_ops_regenerate_teams','nod_ops_confirm_teams','nod_ops_duplicate_event',
       'nod_ops_finance','nod_ops_save_expense','nod_issue_ticket_link_for_delivery','nod_ops_delete_expense','nod_ops_ticket_link','nod_guest_ticket','nod_guest_ticket_update',
       'nod_queue_registration_reminders','nod_ops_notify_event','nod_claim_outbox','nod_finish_outbox','nod_purge_expired_dietary','nod_ops_retain_dietary','nod_ops_overview') LOOP
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, anon, authenticated', f);

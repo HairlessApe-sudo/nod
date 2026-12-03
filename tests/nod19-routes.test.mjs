@@ -33,22 +33,44 @@ test('guest ticket access rejects malformed tokens, extra fields and cross-origi
   assert.equal(r.status, 404); assert.doesNotMatch(await r.text(), /internal|NOD83/);
 });
 
-test('notification cron requires the secret and never sends email while delivery is disabled', async () => {
+test('notification cron requires the secret and, while delivery is disabled, holds messages instead of discarding them', async () => {
   const secret = 'x'.repeat(32);
-  const data = name => name === 'nod_claim_outbox' ? { success: true, messages: [{ id: 1, kind: 'registration_reminder', to: 'p@example.invalid', payload: { eventName: 'Test' }, ticketId: null, dedupeKey: 'k' }] } : { success: true, queued: 1, tickets: 0 };
-  const f = load('app/api/cron/notifications/route.ts', { data, env: { CRON_SECRET: secret } });
+  const data = name => name === 'nod_sweep_outbox' ? { success: true, pending: 4, expired: 1, cancelled: 2 } : { success: true, queued: 1, tickets: 0 };
+  const f = load('app/api/cron/notifications/route.ts', { data, env: { CRON_SECRET: secret, NEXT_PUBLIC_SITE_URL: 'https://nod.example' } });
   assert.equal((await f.module.GET(new Request('https://n/api/cron/notifications'))).status, 401);
   assert.equal((await f.module.GET(new Request('https://n/api/cron/notifications', { headers: { Authorization: 'Bearer wrong' } }))).status, 401);
   assert.equal(f.calls.length, 0);
   const r = await f.module.GET(new Request('https://n/api/cron/notifications', { headers: { Authorization: `Bearer ${secret}` } }));
   assert.equal(r.status, 200);
   const body = await r.json();
-  assert.deepEqual([body.sent, body.suppressed], [0, 1]);
+  assert.deepEqual([body.delivery, body.held, body.expired, body.cancelled, body.sent], ['disabled', 4, 1, 2, 0]);
   assert.ok(!f.calls.includes('fetch'), 'no provider call');
-  assert.ok(f.calls.some(c => c.name === 'nod_finish_outbox' && c.args.p_status === 'suppressed'));
+  // Nothing is claimed, finished or suppressed: held messages stay pending for later delivery.
+  assert.ok(!f.calls.some(c => c.name === 'nod_claim_outbox' || c.name === 'nod_finish_outbox'));
+  assert.ok(f.calls.some(c => c.name === 'nod_sweep_outbox' && typeof c.args.p_now === 'string'));
   assert.ok(f.calls.some(c => c.name === 'nod_purge_expired_dietary' && c.args.p_apply === true));
   const none = load('app/api/cron/notifications/route.ts', { env: {} });
   assert.equal((await none.module.GET(new Request('https://n/api/cron/notifications', { headers: { Authorization: 'Bearer ' } }))).status, 401);
+});
+
+test('notification cron with delivery enabled but no site URL still holds messages', async () => {
+  const secret = 'x'.repeat(32);
+  const f = load('app/api/cron/notifications/route.ts', { data: { success: true, pending: 1, queued: 0, tickets: 0 },
+    env: { CRON_SECRET: secret, NOD_EMAIL_DELIVERY: 'enabled', RESEND_API_KEY: 're_test_synthetic', RESEND_FROM_EMAIL: 'nod@example.invalid' } });
+  const body = await (await f.module.GET(new Request('https://n/api/cron/notifications', { headers: { Authorization: `Bearer ${secret}` } }))).json();
+  assert.equal(body.delivery, 'disabled');
+  assert.ok(!f.calls.includes('fetch') && !f.calls.some(c => c.name === 'nod_claim_outbox'));
+});
+
+test('notification cron with delivery explicitly enabled claims re-validated messages and uses the dedupe key as idempotency key', async () => {
+  const secret = 'x'.repeat(32);
+  const data = name => name === 'nod_claim_outbox' ? { success: true, messages: [{ id: 7, kind: 'event_update', to: 'p@example.invalid', payload: { eventName: 'Test', message: 'Hi' }, ticketId: null, dedupeKey: 'event_update:k' }] } : { success: true, queued: 0, tickets: 0 };
+  const f = load('app/api/cron/notifications/route.ts', { data,
+    env: { CRON_SECRET: secret, NEXT_PUBLIC_SITE_URL: 'https://nod.example', NOD_EMAIL_DELIVERY: 'enabled', RESEND_API_KEY: 're_test_synthetic', RESEND_FROM_EMAIL: 'nod@example.invalid' } });
+  const body = await (await f.module.GET(new Request('https://n/api/cron/notifications', { headers: { Authorization: `Bearer ${secret}` } }))).json();
+  assert.deepEqual([body.delivery, body.sent], ['enabled', 1]);
+  assert.ok(f.calls.some(c => c.name === 'nod_finish_outbox' && c.args.p_id === 7 && c.args.p_status === 'sent'));
+  assert.ok(!f.calls.some(c => c.name === 'nod_sweep_outbox'), 'claim performs its own sweep in the database');
 });
 
 test('transactional emails render friendly NOD messages without personal data in subjects', () => {

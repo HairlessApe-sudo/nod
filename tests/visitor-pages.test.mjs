@@ -5,11 +5,11 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { visitorModule } from './helpers/visitor-module.mjs';
 import { EVENT, TICKET, publicClient } from './helpers/public-event-fixtures.mjs';
 
-function page(path, state = { status: 'success', events: [EVENT] }) {
+function page(path, state = { status: 'success', events: [EVENT], past: [] }) {
   assert.ok(fs.existsSync(new URL('../' + path, import.meta.url)), 'Visitor page has not been implemented: ' + path);
   let configReads = 0;
   const result = visitorModule(path, {
-    '@/lib/public-events': { loadUpcomingEvents: async () => state, loadEventDetail: async () => state },
+    '@/lib/public-events': { loadPublicEvents: async () => state, loadEventDetail: async () => state },
     '@/lib/supabase': { supabase: { from: () => {
       configReads++;
       return { select: () => ({ order: async () => ({ data: [{ key: 'configuration fixture', value: 'private configuration fixture' }], error: null }) }) };
@@ -62,7 +62,8 @@ function detail(state = { status: 'success', event: EVENT, tickets: { status: 's
 test('event detail provides Amsterdam date/time, imagery, ticket categories and selection anchor', async () => {
   const loaded = detail();
   const html = renderToStaticMarkup(await loaded.default({ params: Promise.resolve({ slug: EVENT.slug }) }));
-  for (const text of [EVENT.name, TICKET.name, 'Amsterdam time', 'Event image placeholder', 'Choose tickets']) assert.ok(html.includes(text), text);
+  for (const text of [EVENT.name, TICKET.name, 'Amsterdam time', 'Choose tickets']) assert.ok(html.includes(text), text);
+  assert.match(html, /Generic Nerds of Darts gameplay photo|Event image placeholder/);
   assert.match(html, /href="#tickets"/);
   assert.match(html, /id="tickets"/);
   assert.match(html, /12[.,]50/);
@@ -72,13 +73,22 @@ test('event detail provides Amsterdam date/time, imagery, ticket categories and 
 for (const [status, text] of [['error', 'Events unavailable'], ['success', 'No upcoming events']]) {
   for (const path of ['app/page.tsx', 'app/events/page.tsx']) {
     test(`${path} handles ${status} discovery without fabricated event cards`, async () => {
-      const loaded = page(path, status === 'error' ? { status } : { status, events: [] });
+      const loaded = page(path, status === 'error' ? { status } : { status, events: [], past: [] });
       const html = renderToStaticMarkup(await loaded.module.default());
       assert.ok(html.includes(text));
       assert.doesNotMatch(html, /Synthetic event|private configuration/);
     });
   }
 }
+
+test('events page lists completed events under Past events with a finished label; homepage teaser stays upcoming-only', async () => {
+  const done = { ...EVENT, id: 'done', slug: 'finished-day', name: 'Finished game day', status: 'completed', starts_at: '2029-11-01T10:00:00Z' };
+  const state = { status: 'success', events: [], past: [done] };
+  const events = renderToStaticMarkup(await page('app/events/page.tsx', state).module.default());
+  for (const text of ['No upcoming events', 'Past events', 'Finished game day', 'Event finished']) assert.ok(events.includes(text), text);
+  const home = renderToStaticMarkup(await page('app/page.tsx', state).module.default());
+  assert.doesNotMatch(home, /Past events|Finished game day/);
+});
 
 test('unpublished or missing event detail uses not-found rather than leaking existence', async () => {
   await assert.rejects(() => detail({ status: 'not_found' }).default({ params: Promise.resolve({ slug: 'hidden' }) }), /NOT_FOUND/);

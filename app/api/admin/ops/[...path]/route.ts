@@ -112,6 +112,8 @@ function writeCall(path: string[], body: Body, actor: string): Call | null | "in
       const x = parseNotify(body);
       return x ? { rpc: "nod_ops_notify_event", args: { ...e, p_kind: x.kind, p_message: x.message } } : "invalid";
     }
+    if (tail === "archive")
+      return typeof body.archived === "boolean" && only(body, ["archived"]) ? { rpc: "nod_ops_archive_event", args: { ...e, p_archived: body.archived } } : "invalid";
     if (tail === "dietary-retention") {
       const x = parseRetention(body);
       return x ? { rpc: "nod_ops_retain_dietary", args: { ...e, p_until: x.until, p_reason: x.reason } } : "invalid";

@@ -87,3 +87,15 @@ test('waitlist responses do not reveal existing registrations and cross-origin p
   assert.equal((await p.waitlist.POST(req('POST', 'waitlist', { body: { eventId: EVENT, email: 'fan@example.invalid', name: 'Fan' }, origin: 'https://evil.example' }))).status, 403);
   assert.equal(p.calls.length, 0);
 });
+
+test('archive takes only a boolean and passes the verified actor', async () => {
+  const f = fixture();
+  const r = await f.route.POST(req('POST', `admin/ops/events/${EVENT}/archive`, { body: { archived: true } }), ctx(`events/${EVENT}/archive`));
+  assert.equal(r.status, 200);
+  assert.deepEqual(opCalls(f), [{ name: 'nod_ops_archive_event', args: { p_actor_id: ACTOR, p_event_id: EVENT, p_archived: true } }]);
+  for (const body of [{ archived: 'yes' }, { archived: true, status: 'draft' }, {}]) {
+    const g = fixture();
+    assert.equal((await g.route.POST(req('POST', `admin/ops/events/${EVENT}/archive`, { body }), ctx(`events/${EVENT}/archive`))).status, 400);
+    assert.equal(opCalls(g).length, 0);
+  }
+});

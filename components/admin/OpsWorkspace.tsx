@@ -442,16 +442,25 @@ function EventActions({ eventId }: { eventId: string }) {
       <label className="grid gap-1">New end (optional)<input type="datetime-local" className={control} value={d.end} onChange={e => setD({ ...d, end: e.target.value })} /></label>
       <button className={button} type="submit" disabled={action.pending}>Create draft copy</button></form>
     <form className="grid gap-2 rounded-lg border border-zinc-700 p-4" onSubmit={async e => { e.preventDefault(); if (n.kind === "event_cancelled" && !window.confirm("Send the cancellation message to all ticket buyers?")) return;
-      if (await action.run(() => ops<{ queued: number }>(`events/${eventId}/notify`, n), "Message queued. It is delivered by the daily mail run once email delivery is switched on.")) setN({ ...n, message: "" }); }}>
+      if (await action.run(() => ops<{ queued: number }>(`events/${eventId}/notify`, n), "Message queued for the daily mail run. While email delivery is off it waits safely; outdated messages are dropped automatically.")) setN({ ...n, message: "" }); }}>
       <h3 className="font-semibold">Message ticket buyers</h3>
       <label className="grid gap-1">Type<select className={control} value={n.kind} onChange={e => setN({ ...n, kind: e.target.value })}><option value="event_update">Event / programme update</option><option value="event_cancelled">Cancellation (event must be cancelled first)</option></select></label>
       <label className="grid gap-1">Message<textarea className={control} required maxLength={2000} value={n.message} onChange={e => setN({ ...n, message: e.target.value })} /></label>
       <button className={button} type="submit" disabled={action.pending}>Queue message</button></form>
+    <div className="grid gap-2 rounded-lg border border-zinc-700 p-4 lg:col-span-2">
+      <h3 className="font-semibold">Archive</h3>
+      <p className="text-sm text-zinc-300">Finished and cancelled events stay on the public Events page, labelled. Archive one to hide it from the website; nothing is deleted and you can restore it at any time.</p>
+      <div className="flex flex-wrap gap-2">
+        <button className={button} type="button" disabled={action.pending} onClick={() => action.run(() => ops(`events/${eventId}/archive`, { archived: true }), "Archived: hidden from the public website.")}>Archive (hide from website)</button>
+        <button className={button} type="button" disabled={action.pending} onClick={() => action.run(() => ops(`events/${eventId}/archive`, { archived: false }), "Restored: visible on the public website again.")}>Restore to website</button>
+      </div>
+      <p className="text-sm text-zinc-400">Only finished or cancelled events can be archived.</p>
+    </div>
     <div className="lg:col-span-2"><Status text={action.message} /></div>
   </section>;
 }
 
-type Overview = { events: { id: string; name: string; status: string; startsAt: string; capacity: number | null; sold: number; held: number; participants: number; incompleteRegistrations: number; withoutTeam: number; unpublishedProgramme: number; paymentsNeedingAttention: number; ticketTypes: number }[]; paymentsNeedingAttention: number };
+type Overview = { events: { id: string; name: string; status: string; startsAt: string; capacity: number | null; sold: number; held: number; participants: number; incompleteRegistrations: number; withoutTeam: number; unpublishedProgramme: number; paymentsNeedingAttention: number; ticketTypes: number }[]; paymentsNeedingAttention: number; emailsWaiting?: number };
 export function OrganiserHome() {
   const { data, error } = useOps<Overview>("overview");
   if (error) return <p role="alert">{error}</p>;
@@ -469,6 +478,7 @@ export function OrganiserHome() {
     <div className="flex flex-wrap gap-2"><Link className={primary} href={`/admin/events/${e.id}/ops/participants`} prefetch={false}>Players</Link><Link className={button} href={`/admin/events/${e.id}/ops/teams`} prefetch={false}>Teams</Link>
       <Link className={button} href={`/admin/events/${e.id}/ops/checkin`} prefetch={false}>Check-in</Link><Link className={button} href={`/admin/events/${e.id}`} prefetch={false}>Edit event</Link></div></article>;
   return <section className="space-y-6" aria-label="Overview">
+    {(data.emailsWaiting ?? 0) > 0 && <p role="status" className="rounded-lg border border-zinc-600 p-3">✉ {data.emailsWaiting} participant emails are waiting. They are sent once email delivery is switched on; outdated ones are dropped automatically.</p>}
     {data.paymentsNeedingAttention > 0 && <p role="alert" className="rounded-lg border border-amber-500 p-3">⚠ {data.paymentsNeedingAttention} paid orders need attention (payment received, no tickets). Open the event → Tickets &amp; orders.</p>}
     {next ? card(next, true) : <p>No upcoming events. <Link className="underline" href="/admin/events/new" prefetch={false}>Create one</Link> or duplicate a previous event.</p>}
     {later.length > 0 && <><h2 className="text-xl font-semibold">Coming up</h2><div className="grid gap-4 md:grid-cols-2">{later.map(e => card(e))}</div></>}
