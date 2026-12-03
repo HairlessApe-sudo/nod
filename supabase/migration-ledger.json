@@ -15,7 +15,7 @@
     { "file": "20261203100000_public_event_availability.sql", "sha256": "db570289509a382b69a1c9368ebf8b87461cc5a7c920f8d9dae25a10beaf96ae",
       "status": "applied", "hostedVersion": "20261203144503", "hostedName": "public_event_availability", "appliedOn": "2026-12-03", "preamble": null },
     { "file": "20261203120000_nod19_organisers_hardening.sql", "sha256": "77e7aa1d8a4f39834a9a807c81688b75e07f3de4f16225fcf6069df695f4df15",
-      "status": "pending", "hostedVersion": null, "hostedName": "nod19_organisers_hardening", "appliedOn": null, "preamble": null }
+      "status": "applied", "hostedVersion": "20261203193113", "hostedName": "nod19_organisers_hardening", "appliedOn": "2026-12-03", "preamble": null }
   ],
-  "verification": "After each application the hosted function definitions (md5 of pg_get_functiondef per function, search_path='') were compared with a local PostgreSQL 17 database built from these exact files: 0 differences (35 functions after A11, 78 after public_event_availability)."
+  "verification": "After each application the hosted function definitions (md5 of pg_get_functiondef per function, search_path='') were compared with a local PostgreSQL 17 database built from these exact files: 0 differences (35 functions after A11, 78 after public_event_availability, 102 after nod19_organisers_hardening: collation-independent fingerprint 098afafd06702d21d3c1d5a8c766f0f6 on both). Row fingerprints of all 11 populated tables were unchanged by the migrations (new columns excluded)."
 }

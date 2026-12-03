@@ -7,8 +7,8 @@ Session 3 December 2026 (Europe/Amsterdam). Branch `claude/nod-19-production-rel
 <!-- RELEASE-STATUS:BEGIN -->
 | Question | Answer |
 |---|---|
-| Hosted migrations | 5 of 6 applied and verified; `nod19_organisers_hardening` awaiting its Supabase confirmation (§3) |
-| Production commit | still `4f3de95` (deployment `dpl_5eQqVtD5j8v3h2EqYoTCqjfJQLNN`) until NOD-19 is applied |
+| Hosted migrations | **all 6 applied and verified** (§3); last one `nod19_organisers_hardening` as version `20261203193113` |
+| Production commit | release in progress: `main` fast-forwarded from `4f3de95` (see the release summary for the final deployment) |
 | Release candidate | head of `claude/nod-19-production-release` |
 | Hosted smoke tests | not yet run (they follow deployment) |
 <!-- RELEASE-STATUS:END -->
@@ -45,7 +45,8 @@ Session 3 December 2026 (Europe/Amsterdam). Branch `claude/nod-19-production-rel
   - Permanent rejection (5xx): `rejected`, final.
   - Unknown outcome (connection lost or timeout during/after the message, a worker stopped mid-send, anything unrecognised): `uncertain`, **never resent automatically**. Organisers see the count; they can issue a personal ticket link instead.
   - The same rule applies to ticket invitation batches: a stuck send is parked with an `UNCERTAIN:` reason instead of being re-claimed.
-- Supabase Auth email (sign-up confirmation, password recovery) uses Supabase's own custom SMTP settings, configured by the owner (§6.3).
+- Supabase Auth email (sign-up confirmation, password recovery) uses Supabase's own custom SMTP settings. **The owner configured these on 2026-12-03.**
+- The provider confirms that sending from the aliases is supported; actual delivery from them has not been tested yet. Until it has, keep the default sender info@.
 
 ### 2.4 Commits (on top of `e048c3e`)
 
@@ -78,7 +79,7 @@ The authoritative record is `supabase/migration-ledger.json`; `tests/migration-l
 | `20261114180000_event_administration.sql` (A11) | `d93d9280…9dced` | `20261203141546` | preamble with independently computed source manifest |
 | `20261203090000_event_operations.sql` | `cf82457b…1eb742042` | `20261203144449` | |
 | `20261203100000_public_event_availability.sql` | `db570289…6beaf96ae` | `20261203144503` | |
-| `20261203120000_nod19_organisers_hardening.sql` | `77e7aa1d…4df15` | pending | |
+| `20261203120000_nod19_organisers_hardening.sql` | `77e7aa1d…4df15` | `20261203193113` | |
 <!-- LEDGER:END -->
 
 Full checksums are in the ledger.
@@ -86,11 +87,21 @@ Full checksums are in the ledger.
 ### 3.2 How the application was verified
 - **Before:** the project identity was confirmed (NODDB, PostgreSQL 17.11, the only reachable project). Migration history was empty. Data was unchanged since the backup (last writes in October). The six pre-existing functions were hash-identical to the local baseline. All 11 populated tables were fingerprinted.
 - **During:** each migration ran exactly as committed, as one transaction; its own preconditions guard against drift. The A11 source manifest came from the repository files on a synthetic local database, not from the hosted target, and was compared to hosted before A11 ran (15 of 15 identical).
-- **After each step:** the hosted function definitions were compared with a local PostgreSQL 17 database built from the same files: **0 differences** (35 functions after A11, 78 after public availability).
+- **After each step:** the hosted function definitions were compared with a local PostgreSQL 17 database built from the same files: **0 differences** (35 functions after A11, 78 after public availability, **102 after NOD-19**: identical fingerprint `098afafd…`).
+- **After NOD-19:**
+  - All 11 populated tables are hash-identical to the pre-migration fingerprints (new columns excluded).
+  - Browser roles hold no INSERT/DELETE/TRUNCATE on any public table or view; the only column update is `profiles` (own name and phone).
+  - Only `nod_public_availability` and the A04 guard trigger are browser-executable; anonymous reads are limited to public catalogue tables (events, ticket types, schedule, games, locations, team colours, `nod_config`).
+  - RLS is enabled on every table in the public and NOD private schemas.
+  - The email outbox is empty and `profile_roles` is empty.
+- **Supabase security advisor after release:**
+  - Expected: 17 private tables with RLS on and no policies (deny by default, by design); `nod_public_availability` callable publicly (intended: sold-out flags only).
+  - Pre-existing: `set_updated_at` and the retired `link_my_profile_to_person` (no execute grants) have a mutable `search_path`.
+  - Owner action: enable leaked-password protection in Supabase Auth.
 - **Data:** orders 7 committed/paid and 2 released/pending, exactly as rehearsed; counts unchanged.
-- Three Supabase confirmation prompts timed out unanswered (event operations once, NOD-19 twice). Nothing was applied in those cases, and the earlier migrations were re-verified before continuing. No migration was reapplied.
+- Four Supabase confirmation prompts timed out unanswered (event operations once, NOD-19 three times). Nothing was applied in those cases, and the earlier migrations were re-verified before continuing. No migration was reapplied.
 
-### 3.3 What NOD-19 does (when applied)
+### 3.3 What NOD-19 does
 - Browser roles lose every write privilege on public tables (the only exception is their own profile name and phone), and lose SELECT where no policy applies. Sequences and functions become private, except public availability. New objects are private by default.
 - It replaces the public events policy (published, sold out, completed and cancelled events are readable unless archived) and adds the archive column and function.
 - It adds the planner, duplication, finance, guest links, notification outbox (held, expiry, uncertain outcomes), 30-day dietary retention, overview, purchaser name and the parked-invitation rule.
@@ -179,7 +190,7 @@ The crons run daily, which every Vercel plan supports. If invitations should go 
 1. Create the four organiser accounts (sign up on the site, or create them in Supabase Auth). Then assign roles with emails you confirm:
    `insert into profile_roles(profile_id, role) select id, 'admin' from auth.users where email in ('…','…','…','…') on conflict do nothing;`
    I did not assign anyone.
-2. Configure Supabase Auth URLs and SMTP (§6.3).
+2. Configure the Supabase Auth URLs (§6.3; SMTP is already done). Enable leaked-password protection under Authentication → Policies (it may depend on your Supabase plan).
 3. When ready, email activation (§6.1) and Mollie (§6.2).
 4. Later: point the nerdsofdarts.nl web traffic to Vercel (DNS untouched in this assignment; the mail stays with the current provider).
 
