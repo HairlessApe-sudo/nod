@@ -1,186 +1,208 @@
 # NOD-19 — Corrective development, simplification and production release
 
-Session 3 December 2026 (Europe/Amsterdam). Branch `claude/nod-19-production-release` from `e048c3e`, worktree `~/Documents/BRS/NOD-19-worktree`.
+Session 3 December 2026 (Europe/Amsterdam). Branch `claude/nod-19-production-release` from `e048c3e`, worktree `~/Documents/BRS/NOD-19-worktree`. Hosted database NODDB (`ncemlrkezqaiadmlgcwc`). Vercel project `nod` (`prj_QYR4iM376IYr9Gg6jVTFRZurSFUW`).
 
-## 1. Executive summary
+## 1. Release status
 
-**Completed.**
-- **Security:** dependency fixes (now 0 npm vulnerabilities) and a normal Turbopack production build that no longer depends on Supabase variables or Google Fonts at build time.
-- **Organisers:** one simple, trusted organiser level instead of departmental roles, and a simplified, event-centred admin area. It covers the overview, event duplication, a team planner for Dennis, a finance tab with expenses and CSV export for Koen, personal guest ticket links, registration reminders through a deduplicated outbox, and 30-day dietary retention.
-- **Website:** honest public event states (sold out, cancelled, finished) and a homepage built from NOD's own published content.
-- **Database:** full browser-role privilege hardening in a new migration. All of it is verified against an exact replica of the hosted database, including a rehearsal with the real hosted data.
-
-**Production deployed? NO (not yet).** Two owner approvals are pending:
-1. Hosted database writes. The safety system refused even a harmless probe migration without your explicit go-ahead.
-2. A route to download the two NOD images.
-
-Everything else for the release is prepared: a verified backup, a migration rehearsal with real data, a fast-forward to `main`, and the rollback target.
-
+<!-- RELEASE-STATUS:BEGIN -->
 | Question | Answer |
 |---|---|
-| Production URL | https://nod-bice-kappa.vercel.app (Vercel project `nod`, `prj_QYR4iM376IYr9Gg6jVTFRZurSFUW`) |
-| Currently deployed | `4f3de95` (deployment `dpl_5eQqVtD5j8v3h2EqYoTCqjfJQLNN`), unchanged |
-| Release candidate | head of `claude/nod-19-production-release` (see §9) |
-| Can organisers use the platform? | After deployment, yes, but **only once roles are assigned**: `profile_roles` on NODDB is empty today (§7) |
-| Real ticket sales enabled? | **No.** No `PAYMENT_PROVIDER`/activation flag is set; production shows "online ticket sales open soon" |
-| Real email delivery enabled? | **No.** `NOD_EMAIL_DELIVERY` is not set; the cron marks messages "suppressed" |
+| Hosted migrations | 5 of 6 applied and verified; `nod19_organisers_hardening` awaiting its Supabase confirmation (§3) |
+| Production commit | still `4f3de95` (deployment `dpl_5eQqVtD5j8v3h2EqYoTCqjfJQLNN`) until NOD-19 is applied |
+| Release candidate | head of `claude/nod-19-production-release` |
+| Hosted smoke tests | not yet run (they follow deployment) |
+<!-- RELEASE-STATUS:END -->
 
-## 2. Development results
+| Switch | State |
+|---|---|
+| Live payments | **Off.** `PAYMENT_PROVIDER` is not set; a `test_` key is refused on production; `live_` also needs `NOD_LIVE_PAYMENTS_ENABLED=true`. The event page shows "Online ticket sales open soon". |
+| Application email | **Off.** `NOD_EMAIL_DELIVERY` is not set. Messages are held (not discarded) with expiry and cancellation checks. |
+| Organiser access | Nobody yet: `profile_roles` is empty. The owner creates the four accounts and assigns roles (§7). |
 
-### 2.1 Commits (on top of `e048c3e`)
+## 2. What changed in this release
+
+### 2.1 Organisers
+- One trusted organiser level: every assigned role (`owner`, `admin`, `editor`, `finance`) has the same rights. Roles are assignable only server-side; no self-service or signup path can grant them.
+- Event-centred admin: Overview (real to-dos only, plus counts of waiting and uncertain emails) · Events · Venues · Orders & finance · Website. Per event: tickets & orders, participants (with personal ticket links), teams (planner: propose, regenerate, confirm), programme & games, check-in, waitlist, finance (expenses, CSV), history, details.
+- Duplicate an event (structure only, as a draft). **Archive** a completed or cancelled event to hide it from the website; reversible and audited.
+- The order detail shows the purchaser's name.
+
+### 2.2 Website and participants
+- **Event listings:** upcoming published, sold-out and cancelled events (labelled); **completed events stay listed under "Past events"** with an "Event finished" label (owner decision); archived events and drafts are hidden. Only published events can sell. The homepage teaser shows upcoming events only.
+- **NOD imagery:** the banner (1000×249) and gameplay photo DSC05735 (1024×683) from nerdsofdarts.nl, stored locally (no hotlinking), SHA-256 recorded in `lib/nod-assets.ts`, no GPS metadata. Events without their own artwork show the gameplay photo, labelled as generic.
+- **Checkout (registration policy 2026-12-03):** purchaser name and email are mandatory; every player needs a name (first and last name fields); player emails stay optional; accounts stay optional.
+- **Tickets:** guest purchase, purchase while signed in, account creation afterwards, individual invitations (claim links) accepted with an existing or new account, and personal guest links (`/ticket#t=…`) for players without an account. Account creation alone never grants a ticket: ownership requires a claim token or a link from an organiser. Both views show the same QR code (a random ticket reference only), validated by the same check-in function.
+- **My NOD** (`/account`, `/account/tickets`): own tickets split into upcoming and past events, team (after confirmation), programme, editable registration details, QR codes, event history, and a check-in count computed from real tickets. No invented statistics, no scoring engine.
+- **Password recovery:** "Forgot password?" on the login page → `/forgot-password` (same answer whether or not an account exists) → Supabase sends the link → `/reset-password` handles implicit and PKCE links, recognises expired, used and invalid links, removes the link data from the address bar, requires 10–72 characters typed twice, then signs out on all devices. Both pages are excluded from search engines.
+
+### 2.3 Email (SMTP, replaces Resend)
+- Sent through NOD's own mail server: `mail.nerdsofdarts.nl`, port 465, implicit TLS, certificate verification, TLS 1.2 or later, bounded timeouts. No paid service. Library: `nodemailer` 10.6.3 (MIT-0, no dependencies).
+- Sender: `Nerds of Darts <info@nerdsofdarts.nl>` (the authenticated mailbox) by default. Per-category senders (tickets@, events@, support@) are optional overrides, to set only after sending from the aliases is verified. Reply-To: tickets@ (tickets, invitations, reminders), events@ (event updates, cancellations, waitlist), support@.
+- Subject prefix `[Nerds of Darts]`. Headers: `X-NOD-Message-Type`, `X-NOD-Event` (slug), `X-NOD-Order` (order number, invitations), `Auto-Submitted: auto-generated`, and a stable `Message-ID` per message.
+- **Delivery protections kept:** deduplicated outbox, expiry, cancellation checks immediately before each send, a maximum of 5 attempts, and an advisory lock against concurrent workers.
+- **SMTP has no exactly-once guarantee.** Outcomes:
+  - Failure before hand-over (connection refused, authentication, envelope): retried.
+  - Permanent rejection (5xx): `rejected`, final.
+  - Unknown outcome (connection lost or timeout during/after the message, a worker stopped mid-send, anything unrecognised): `uncertain`, **never resent automatically**. Organisers see the count; they can issue a personal ticket link instead.
+  - The same rule applies to ticket invitation batches: a stuck send is parked with an `UNCERTAIN:` reason instead of being re-claimed.
+- Supabase Auth email (sign-up confirmation, password recovery) uses Supabase's own custom SMTP settings, configured by the owner (§6.3).
+
+### 2.4 Commits (on top of `e048c3e`)
 
 | Commit | Content |
 |---|---|
-| `a5001eb` | Dependency security (`next` 16.5.0 etc.), lazy Supabase clients, self-hosted Geist, lint/whitespace fixes |
-| `ee030b2` | DB: hosted reconciliation, hardening, organiser model, team planner, duplication, finance, guest links, outbox, retention |
-| `0bdc510` | Payment and email activation separated from `NODE_ENV`; organiser features work in production |
-| `166c5f2` | Simplified organiser admin, team planner UI, finance, guest ticket page, notification cron |
-| `31ed21d` | Public event states, NOD homepage content, local asset pipeline |
+| `a5001eb` | Dependency security (`next` 16.5.0), lazy Supabase clients, self-hosted Geist |
+| `ee030b2` | DB: hosted reconciliation, hardening, organiser model, planner, duplication, finance, guest links, outbox, retention |
+| `0bdc510` | Payment and email activation separated from `NODE_ENV` |
+| `166c5f2` | Organiser admin, team planner, finance, guest ticket page, notification cron |
+| `31ed21d` | Public event states, NOD homepage, local asset pipeline |
+| `3dc95e6` | Pre-deployment handover |
+| `3e62329` | NOD imagery and manifest |
+| `87c22e3` | Completed events listed, archiving, notifications held while email is off |
+| `aa394ea` | Migration headers marked owner-approved (before first application) |
+| `b12d2c7`, `e63d774` | Never resend email with an unknown SMTP outcome; comment fix |
+| `e318e01` | SMTP email, password recovery, purchaser name, My NOD upcoming/past |
+| `f3c4976` | Migration ledger with checksum guard; ticket invitation cron scheduled |
 | (this report) | docs |
 
-The diff is 54 files changed, +2,090/−444 before this report.
+## 3. Database
 
-### 2.2 Features completed
-- **Organiser model.** Every assigned role (`owner`, `admin`, `editor`, `finance`) is a trusted organiser with identical rights: events, venues, tickets, orders, participants, teams, programme, check-in and corrections, waitlist, finance, dietary list and content. Roles can only be assigned server-side. Technical ownership stays outside the app (Supabase/Vercel/GitHub access).
-- **Admin navigation.**
-  - Top level: Overview · Events · Venues · Orders & finance · Website.
-  - Per event: Tickets & orders · Participants · Teams · Programme & games · Check-in · Waitlist · Finance · History · Event details.
-  - Overview: next event plus real action items only (tickets sold/left, incomplete registrations, players without a confirmed team, unpublished programme items, payments needing attention).
-- **Duplicate event.** Creates a draft with new dates. It copies description, venue, artwork, capacity, ticket types/prices, teams, games, programme (shifted, unpublished, including private notes) and registration settings. Sale windows are cleared so they get reviewed. Nothing transactional is copied.
-- **Team planner.**
-  - Create N coloured teams (Red, Yellow, Blue, Green, …; colours stay configurable).
-  - Propose balanced teams, review names per team, move people manually, regenerate (manual moves preserved) and confirm.
-  - Players see their team only after confirmation.
-- **Finance (Koen).**
-  - Summary: tickets sold, confirmed gross, outstanding holds, refunds, provider fees, net received, expenses (actual and estimated), result.
-  - Estimates are labelled, all amounts are integer cents, and the CSV export is ready for bookkeeping.
-- **Guest tickets.**
-  - Organisers can create a personal link per player (`/ticket#t=…`).
-  - The token is 32 random bytes, stored only as SHA-256, expires 7 days after the event, and is revoked when re-issued.
-  - It is sent only in a POST body; the fragment never reaches servers, logs or referrers.
-  - The player sees their QR code and team, and can complete their details without an account.
-- **Notifications.**
-  - Deduplicated outbox with registration reminders: 14 and 3 days before by default, only incomplete registrations, stopping once complete or cancelled.
-  - "Message ticket buyers" for updates and cancellations, with friendly NOD templates; no personal data in subjects.
-  - Daily Vercel cron at `/api/cron/notifications` (`CRON_SECRET`). Delivery goes through the existing Resend setup only when `NOD_EMAIL_DELIVERY=enabled`, with a per-message idempotency key.
-- **Dietary retention.** 30 days after an event ends, dietary details on tickets and order holders are cleared to `''` (the columns are NOT NULL). Records, orders and attendance are kept. A per-event exception with a reason is allowed, and the audit log holds counts only. It runs daily in the same cron.
-- **Production gating.** All blanket `NODE_ENV === "production"` freezes are removed.
-  - Mollie runs only with `PAYMENT_PROVIDER=mollie`.
-  - `test_` keys are refused on the production deployment.
-  - `live_` keys also need `NOD_LIVE_PAYMENTS_ENABLED=true`.
-  - Without active payments, production makes no reservations, creates no payments and processes no webhooks.
-  - Simulated payments stay local-development only.
-- **Public site.**
-  - Published, sold out and cancelled upcoming events are listed with text labels; finished events keep a page but leave the listings; drafts are private.
-  - Only published events can sell.
-  - Homepage sections: hero, upcoming game days, what NOD is, what to expect, game modes and FAQ, all restating nerdsofdarts.nl.
-  - Exact Mollie amount parsing and creation (no floating point).
+### 3.1 Migration ledger (repository file → hosted version)
+The authoritative record is `supabase/migration-ledger.json`; `tests/migration-ledger.test.mjs` fails if an applied file is ever edited. Hosted versions are assigned by the Supabase migration API.
 
-### 2.3 Partially completed / deferred
-- **NOD images:** the pipeline is ready, but the files are not downloaded (§5).
-- **Mollie lifecycle:** the database side is proven (duplicate and late callbacks, amount mismatch, reconciliation state).
-  - The legacy create/webhook routes still read `metadata.order_id`; A09's payment gate protects fulfilment.
-  - Refund reconciliation is a manual provider step. No automatic refunds were built, as instructed.
-- **Keep-together/keep-apart team constraints:** not built (optional).
-- **Global "Games" page:** games are managed per event under Programme & games.
-- **Registration policy:** names stay required at checkout (current contract); completing details later is now possible through personal links or accounts. A final policy needs the owner (§7).
+<!-- LEDGER:BEGIN -->
+| Repository file | SHA-256 | Hosted version | Notes |
+|---|---|---|---|
+| `20261113141232_secure_participant_ownership.sql` (A04) | `c623729a…f43f2` | `20261203084439` | |
+| `20261114140000_atomic_checkout_inventory.sql` (A09) | `1dcf52e8…3f2` | `20261203141257` | attestation preamble |
+| `20261114180000_event_administration.sql` (A11) | `d93d9280…9dced` | `20261203141546` | preamble with independently computed source manifest |
+| `20261203090000_event_operations.sql` | `cf82457b…1eb742042` | `20261203144449` | |
+| `20261203100000_public_event_availability.sql` | `db570289…6beaf96ae` | `20261203144503` | |
+| `20261203120000_nod19_organisers_hardening.sql` | `77e7aa1d…4df15` | pending | |
+<!-- LEDGER:END -->
 
-### 2.4 Dependency audit
+Full checksums are in the ledger.
 
-| Finding | Type / exposure | Remediation |
-|---|---|---|
-| `next` ≤16.4.4: critical (image-optimizer RCE with SVG, Server Actions DoS) | direct, production | 16.5.0 (minor; `eslint-config-next` 16.5.0) |
-| `cross-spawn` 7.0.x: critical (Windows batch injection) | transitive, dev (eslint) | 7.1.2 through `npm audit fix` |
-| `zod` <4.6.6: high (memory) | transitive, dev (react-hooks lint plugin) | 4.6.7 |
-| `minimatch`, `typescript-eslint` family: moderate ×7 | transitive, dev | updated through `npm audit fix` |
+### 3.2 How the application was verified
+- **Before:** the project identity was confirmed (NODDB, PostgreSQL 17.11, the only reachable project). Migration history was empty. Data was unchanged since the backup (last writes in October). The six pre-existing functions were hash-identical to the local baseline. All 11 populated tables were fingerprinted.
+- **During:** each migration ran exactly as committed, as one transaction; its own preconditions guard against drift. The A11 source manifest came from the repository files on a synthetic local database, not from the hosted target, and was compared to hosted before A11 ran (15 of 15 identical).
+- **After each step:** the hosted function definitions were compared with a local PostgreSQL 17 database built from the same files: **0 differences** (35 functions after A11, 78 after public availability).
+- **Data:** orders 7 committed/paid and 2 released/pending, exactly as rehearsed; counts unchanged.
+- Three Supabase confirmation prompts timed out unanswered (event operations once, NOD-19 twice). Nothing was applied in those cases, and the earlier migrations were re-verified before continuing. No migration was reapplied.
 
-Result: `npm audit` reports **0 vulnerabilities**. `npm audit fix --force` was not used. Added `geist` 1.9.2 (Vercel's self-hosted font package).
+### 3.3 What NOD-19 does (when applied)
+- Browser roles lose every write privilege on public tables (the only exception is their own profile name and phone), and lose SELECT where no policy applies. Sequences and functions become private, except public availability. New objects are private by default.
+- It replaces the public events policy (published, sold out, completed and cancelled events are readable unless archived) and adds the archive column and function.
+- It adds the planner, duplication, finance, guest links, notification outbox (held, expiry, uncertain outcomes), 30-day dietary retention, overview, purchaser name and the parked-invitation rule.
+- Supabase Auth and Storage schemas are not touched.
+- One side effect to note: PostgreSQL only allows removing the default PUBLIC EXECUTE on new functions globally. Functions created later by `postgres` (for example by a future extension) therefore need explicit grants.
 
-## 3. Database results
+### 3.4 Hosted data and the temporary replica
+- The hosted data was **development test data, but not exclusively synthetic**: 1 test event, 9 orders, 7 tickets and 7 development-provider payments. Among otherwise placeholder values it holds **two real-provider (outlook.com) email addresses and one realistic phone number**, probably the developers' own.
+- To rehearse the migrations, a copy of this data was loaded into a temporary local database (in the session's private VM, never committed or sent anywhere).
+- That copy, and later the whole local database cluster including its write-ahead log, were **deleted on 2026-12-03**, and no other copy outside the protected backup was found. The local test cluster used afterwards was re-created empty and holds only synthetic test data.
 
-- **Project identity:** the Supabase connector shows exactly one project: NODDB, `ncemlrkezqaiadmlgcwc`, eu-west-1, PostgreSQL 17.11. It matches the app's `.env.local` pooler user and region. No BRS/BRI project is reachable.
-- **Hosted schema comparison (read-only, hash-based):**
-  - Hash-identical to the Assignment 03 capture: 203 columns, 89 constraints (pretty-printed), 66 indexes, 20 relations and their ACLs, 14 policies, 6 function sources, 9 triggers.
-  - Differences: `orders.order_number` and `tickets.ticket_number` are `GENERATED ALWAYS`, and hosted default privileges grant browser roles everything on new objects. The local replica now reproduces both.
-- **Migration history before:** none. There's no `supabase_migrations` table, and none of A04/A09/A11 are applied.
-- **Existing data compatibility:** all ten A09 legacy-consistency checks pass on hosted. Both legacy fulfilment fingerprints match. There are no live holds and both email queues are empty.
-- **Reconciled migrations** (unapplied; prerequisites now check effects instead of history rows, because the Supabase migration API assigns its own versions):
-  - `20261114180000_event_administration.sql`: `2f5a8b6872a0aa8b88f9d7178a72060e9e71b0fd7dde74b30a943f073dc0a529`
-  - `20261203090000_event_operations.sql`: `5e1788560793bda5695d81c9a9ba8954c6d50543e3470629237c2c03bfe3b712` (also adds team locks and a NOT NULL-safe dietary write)
-  - `20261203100000_public_event_availability.sql`: `01675953899a29515b07f8d39b1f63efe787070121bf4748b8cb084afdd6c829`
-  - New `20261203120000_nod19_organisers_hardening.sql`: `d3db469d2429b772d739f73103db2e6c6743ce46d2a6e189bfbc6e9759e2b293`
-  - Unchanged: A04 `9926f11c…49d51`, A09 `8ca0c0d2…f31ad`.
-  - Note: the owner-recorded hash for `event_operations` (`…4be4c2a9`) was missing two characters; the file at `e048c3e` was `…4be4cda2a9`.
-- **Privilege hardening (tested):** for anon/authenticated on every public relation, the migration revokes INSERT/UPDATE/DELETE/TRUNCATE/REFERENCES/TRIGGER/MAINTAIN. It also revokes SELECT where no policy applies (orders, items, holders, payments, profile_roles…), all sequences, and function EXECUTE except `nod_public_availability` and the A04 guard trigger. The only browser write left is `profiles(full_name, phone)`. New objects are private by default (schema plus global function default). Auth and Storage were not touched.
-- **Backup:** `~/Documents/BRS/NOD-backups/` (mode 700/600, outside Git), with `SHA256SUMS` verified.
-  - Data JSON for every application table; row counts match live.
-  - Verified schema catalog and schema replay.
-  - README with limitations: a logical backup, **restore not tested**.
-- **Real-data rehearsal:** the backup was loaded into the local replica and all six migrations applied in order. All 12 populated tables were byte-identical afterwards (aside from new columns). A09 set 7 paid orders to committed and 2 stale pending orders to released.
-- **Hosted migrations applied: none yet** (blocked pending owner approval; see §7).
+### 3.5 Backup and recovery
+`~/Documents/BRS/NOD-backups/` (folder mode 700, files 600, outside Git). The checksums were re-verified on 2026-12-03 and all are OK. `RECOVERY.txt` (with its own checksum) documents the procedure.
+- **Contents:** all public application tables (JSON), the verified schema catalog, and schema replay SQL.
+- **Not included:** Supabase Auth (accounts and passwords), Storage, project configuration (Auth settings, SMTP, redirect URLs, keys), roles and grants outside public, identity sequence positions, and Vault/cron/Edge Functions.
+- **Tested:** the data was restored into the replayed schema locally and all migrations ran on top. **Not tested:** a full restoration into a Supabase project, including Auth.
+- **Primary recovery path:** Supabase platform backups / PITR. Check which ones your plan includes.
 
-## 4. Test results
+## 4. Tests
 
 | Suite | Result |
 |---|---|
-| Unit/contract (`npm test`) | **679 passed, 0 failed**, 45 skipped (the real-DB suites, which need a local database) |
-| Real PostgreSQL 17.11 (`npm run test:db`) | **45 passed, 0 failed**: checkout/payment concurrency (13), operations (15), acceptance A–F (6), NOD-19 (11) |
-| Real hosted-data migration rehearsal | passed (ad-hoc script outside the repo; personal data not committed) |
-| TypeScript (`tsc --noEmit`) | clean |
-| ESLint | 0 errors, 1 warning (pre-existing `window.location` in `CheckoutForm`, kept because its harness depends on it) |
-| Normal Turbopack `npm run build` | **passed**, with no Supabase variables and no font network |
-| Browser / mobile acceptance | **not executed**: no browser can reach the sandbox dev server; the production deployment is pending |
-| Hosted smoke tests | **not executed** (no deployment yet) |
+| Unit/contract (`npm test`) | **699 passed, 0 failed** (real-DB suites skipped without a local database) |
+| Real PostgreSQL 17.11 (`npm run test:db`) | **50 passed, 0 failed**: checkout/payment concurrency, operations, acceptance A–F, NOD-19 (hardening, organisers, public states, archiving, planner, duplication, finance, guest links, reminders, held/expiring/cancelled notifications, SMTP outcome handling, purchaser name, parked invitations, retention, overview) |
+| Migration ledger guard | 3 passed |
+| Hosted-data rehearsal (amended migrations) | passed: 12 populated tables unchanged apart from new columns |
+| TypeScript | clean |
+| ESLint | 0 errors, 1 pre-existing warning (`CheckoutForm` navigation) |
+| Turbopack production build (`npm ci` + `npm run build`, no Supabase variables) | **passed**, Next.js 16.5.0 |
+| `npm audit` | **0 vulnerabilities** |
+| Browser/mobile acceptance | not executed by me; see the checklist (§8) |
 
-Acceptance scenarios (§13 of the brief) with automated evidence (database or contract level, not browser): 4–19, 21–27 and 30. Scenarios 1, 2, 3, 20, 28 and 29 need a real browser, real Supabase Auth or the deployment and were **not executed**.
+## 5. Rollback
+- **Application:** in Vercel, Instant Rollback / promote `dpl_5eQqVtD5j8v3h2EqYoTCqjfJQLNN` (`4f3de95`), which is marked as a rollback candidate.
+- **Is that previous deployment viable against the new database?**
+  - It uses the same Supabase functions that now exist (`create_checkout_draft`, `claim_ticket_for_user`, `fulfill_paid_order_with_email`, `claim_ticket_email_batches`) through the server key.
+  - Its public pages read published events and ticket types (still allowed), and its account page reads its own profile and history (still allowed).
+  - The purchaser-name field is optional in the database precisely so it keeps working.
+  - Its payment, webhook and email routes are hard-disabled on production (503), so a rollback cannot take payments. At most it could create short checkout reservations that expire unpaid.
+- **Database:** migrations are not reversed automatically. NOD-19 can be relaxed only by a new, reviewed migration.
 
-## 5. Visual changes
-- **Pages:** homepage (new sections), event cards and event page (state badges, programme, waitlist, sales-open-soon, cancelled/finished), the new `/ticket` page, and the admin area.
-- **NOD assets identified** on nerdsofdarts.nl: `wp-content/uploads/2025/05/cropped-NODbanner-scaled-1.jpg` (banner) and `wp-content/uploads/2025/03/DSC05735.jpg` (event photo). No separate logo file, gallery or photo credits exist on the public site.
-- **Not downloaded:** both sandboxes' network allowlists block the site, and probing alternative routes was correctly refused. `npm run assets:fetch` downloads them on a normal network, records the source URL, retrieval date, SHA-256 and size in `lib/nod-assets.ts`, and the site switches from placeholders automatically.
-- **Screenshots:** none available.
-- **From Carlo:** the final logo (wide SVG plus a square icon), a set of event and gameplay photos, palette and typography. Replace files in `public/images/nod/` and their entries in `lib/nod-assets.ts`.
+## 6. Configuration (owner)
 
-## 6. Prepared release procedure (runs once approved)
-1. Re-verify the project and record the current production deployment (`dpl_5eQqVtD5j8v3h2EqYoTCqjfJQLNN` at `4f3de95`) and migration history (empty).
-2. Read-only dry run: re-run the fingerprint and legacy checks (expect unchanged).
-3. Apply the six migrations in order with Supabase `apply_migration`. The A09/A11 attestations are set by a session preamble from §3's evidence; the A11 source manifest is computed under an empty `search_path`.
-4. Verify: history lists six entries, functions and grants are present, browser-role privileges are as tested, row counts and hashes are unchanged.
-5. Fast-forward `main` from `4f3de95` to the release commit (no force push). The Vercel GitHub integration deploys production.
-6. Smoke tests: home, event list/detail, login, `/admin` denial, "sales open soon", `/robots.txt`, `/sitemap.xml`.
-7. If smoke tests fail: roll back with Vercel promote of `dpl_5eQqVtD5j8v3h2EqYoTCqjfJQLNN`. Never reverse migrations; the old app still works against the hardened schema for public pages.
+### 6.1 Application email: Vercel → Project `nod` → Settings → Environment Variables (Production)
 
-## 7. Owner actions (prioritised)
-1. **Approve the hosted migrations:** reply "go ahead with the hosted migrations".
-2. **Assign organiser accounts.** Each organiser signs up, then run in the Supabase SQL editor, using emails you confirm:
+| Variable | Value | Notes |
+|---|---|---|
+| `NOD_SMTP_HOST` | `mail.nerdsofdarts.nl` | |
+| `NOD_SMTP_PORT` | `465` | |
+| `NOD_SMTP_SECURE` | `true` | implicit TLS is required; anything else disables email |
+| `NOD_SMTP_USER` | `info@nerdsofdarts.nl` | the authenticated mailbox |
+| `NOD_SMTP_PASSWORD` | the mailbox password | mark as **Sensitive**; never commit it |
+| `NOD_MAIL_FROM` | `Nerds of Darts <info@nerdsofdarts.nl>` | optional; this is the default |
+| `NOD_MAIL_REPLY_TO_TICKETS` | `tickets@nerdsofdarts.nl` | optional; default |
+| `NOD_MAIL_REPLY_TO_EVENTS` | `events@nerdsofdarts.nl` | optional; default |
+| `NOD_MAIL_REPLY_TO_SUPPORT` | `support@nerdsofdarts.nl` | optional; default |
+| `NOD_MAIL_FROM_TICKETS` / `NOD_MAIL_FROM_EVENTS` / `NOD_MAIL_FROM_SUPPORT` | e.g. `Nerds of Darts <tickets@nerdsofdarts.nl>` | **only after** verifying that the server lets info@ send as that alias |
+| `NOD_MAIL_SUBJECT_PREFIX` | `[Nerds of Darts]` | optional; default |
+| `NOD_EMAIL_DELIVERY` | `enabled` | **the activation switch: leave unset until acceptance testing** |
 
-   ```sql
-   insert into profile_roles(profile_id, role)
-   select id, 'admin' from auth.users
-   where email in ('<carlo>', '<dennis>', '<koen>', '<ray>')
-   on conflict do nothing;
-   ```
+Already present and still needed: `CRON_SECRET` (at least 16 characters), `NEXT_PUBLIC_SITE_URL`, `NOD_SITE_URL`, `TICKET_CLAIM_ENCRYPTION_KEY`. No longer used, so you can delete them: `RESEND_API_KEY`, `RESEND_FROM_EMAIL`.
 
-   I did not guess identities.
-3. **NOD images:** run `npm run assets:fetch` in the worktree on your Mac, review the result and commit it. Alternatively, allow browser/Downloads access.
-4. **Registration policy:** confirm whether participant names may be completed after purchase instead of at checkout.
-5. **Mollie live activation**, when ready:
-   - set `PAYMENT_PROVIDER=mollie` and a **live** `MOLLIE_API_KEY`;
-   - set `NOD_LIVE_PAYMENTS_ENABLED=true` in Vercel production;
-   - configure the webhook `https://<domain>/api/payments/webhook`.
-6. **Email activation:**
-   - verify the Resend domain (SPF/DKIM) and set `NOD_EMAIL_DELIVERY=enabled`;
-   - `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, `CRON_SECRET` (≥16 characters) and `NEXT_PUBLIC_SITE_URL` already exist in production.
-7. **Domain migration** from nerdsofdarts.nl: later, with Carlo (DNS and WordPress untouched).
+**Activation steps:**
+1. Add the SMTP variables, without `NOD_EMAIL_DELIVERY`, and redeploy production.
+2. Check Admin → Overview for "emails waiting". Every waiting message that is still valid will be sent once email is on. Today's data is test data, so review the queue first.
+3. Set `NOD_EMAIL_DELIVERY=enabled` and redeploy.
+4. Trigger one run by hand: `curl -H "Authorization: Bearer <CRON_SECRET>" https://<production-domain>/api/cron/notifications`. The JSON response reports `sent`, `failed`, `rejected` and `uncertain`.
+5. Then the daily crons take over: notifications at 06:17 UTC, invitations at 06:47 UTC.
+6. To stop: remove `NOD_EMAIL_DELIVERY` and redeploy. Messages are held again.
 
-## 8. Restrictions
-- WordPress, DNS and domains: untouched.
-- No real payments, emails, refunds or production events/registrations were created.
-- No secrets or `.env` files were committed.
-- The original `~/Documents/BRS/NOD` worktree is untouched (still `4f3de95`, dirty files preserved).
-- BRS/BRI repositories: not touched.
-- Hosted database: read-only queries only; one probe migration was refused before execution (no change).
-- GitHub and Vercel: no push and no deployment yet.
+The crons run daily, which every Vercel plan supports. If invitations should go out faster, more frequent schedules need a paid Vercel plan.
 
-## 9. Git evidence
-Branch `claude/nod-19-production-release` (final SHA: see `git log -1` / the session summary). Diff from `e048c3e`: `~/Documents/BRS/NOD-19-production-release.diff`.
+### 6.2 Payments (Koen)
+- **Live:** set `PAYMENT_PROVIDER=mollie`, `MOLLIE_API_KEY=live_…` and `NOD_LIVE_PAYMENTS_ENABLED=true` (Production), then redeploy.
+  - Mollie must have: a verified organisation, a website profile for the production domain, and the payment methods (e.g. iDEAL).
+  - The app sends `https://<NEXT_PUBLIC_SITE_URL>/api/payments/webhook` as the webhook and `/checkout/return` as the redirect with each payment; nothing to configure in the Mollie dashboard for these.
+- **Test:** `test_` keys are refused on the production deployment by design. Test mode works only in local development (`PAYMENT_PROVIDER=mollie`, `MOLLIE_API_KEY=test_…`, a public HTTPS tunnel for the webhook). Local simulated payments (`PAYMENT_PROVIDER=development`, `ENABLE_DEVELOPMENT_PAYMENTS=true`) only work on localhost.
+- Production currently has a `MOLLIE_API_KEY` but no `PAYMENT_PROVIDER`, so payments are off. No real payment or refund was made.
+
+### 6.3 Supabase Auth (dashboard)
+- **Authentication → URL Configuration:** set the Site URL to the production URL, and add `https://<production-domain>/reset-password` to the Redirect URLs. Add the nerdsofdarts.nl equivalents later, when the domain moves.
+- **Authentication → SMTP Settings:** host `mail.nerdsofdarts.nl`, port `465`, user `info@nerdsofdarts.nl`, sender `info@nerdsofdarts.nl`, name "Nerds of Darts".
+- **Email templates:** the default "Reset password" template works as is.
+
+## 7. Owner actions
+1. Create the four organiser accounts (sign up on the site, or create them in Supabase Auth). Then assign roles with emails you confirm:
+   `insert into profile_roles(profile_id, role) select id, 'admin' from auth.users where email in ('…','…','…','…') on conflict do nothing;`
+   I did not assign anyone.
+2. Configure Supabase Auth URLs and SMTP (§6.3).
+3. When ready, email activation (§6.1) and Mollie (§6.2).
+4. Later: point the nerdsofdarts.nl web traffic to Vercel (DNS untouched in this assignment; the mail stays with the current provider).
+
+## 8. Manual acceptance checklist (production)
+1. Home, Events (upcoming plus "Past events"), an event page, About: images load, labels are correct, "Online ticket sales open soon" shows, no console errors.
+2. `/robots.txt` and `/sitemap.xml` respond.
+3. Sign up a new participant account, confirm it by email (after Supabase SMTP), sign in and out.
+4. Forgot password → email → `/reset-password` → set a new password → sign in. Also open an old or used link: it shows "expired".
+5. Organiser: after role assignment, `/admin` opens. Without a role it is refused.
+6. Create a draft event, add a ticket category, publish, duplicate, then complete and archive the test event: it disappears from the site; restore it.
+7. Team planner: propose, move one player, confirm. The player sees their team.
+8. Participants: create a personal link and open it in a private window. QR code and details show; edit and save.
+9. Check-in: scan or type the ticket number from that QR code. A second scan says already checked in.
+10. Message ticket buyers: queue an update. The overview shows "emails waiting" while email is off.
+11. Mobile: repeat 1, 4 and 8 on a phone.
+12. After email activation: one test message arrives from info@ with the right Reply-To and subject prefix.
+
+## 9. Restrictions honoured
+- WordPress, DNS, domains, WooCommerce and nerdsofdarts.nl hosting: untouched.
+- No Preview deployment, no new hosted database or project, no duplicate Vercel project.
+- No real payments, refunds, emails or registrations. No organiser identities guessed.
+- No secrets, `.env` files or personal data committed; mailbox credentials were never requested.
+- The original `~/Documents/BRS/NOD` worktree is untouched. No force push.
+
+## 10. Git evidence
+Branch `claude/nod-19-production-release`; the diff from `e048c3e` is in `~/Documents/BRS/NOD-19-production-release.diff`. The production commit is recorded in §1.
