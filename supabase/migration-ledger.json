@@ -1,0 +1,21 @@
+{
+  "purpose": "Authoritative record of which repository migrations are applied to hosted NODDB. Hosted versions are assigned by the Supabase migration API and differ from the file timestamps. Never edit a migration file listed as applied; add a new migration instead. tests/migration-ledger.test.mjs enforces the checksums.",
+  "project": { "name": "NODDB", "ref": "ncemlrkezqaiadmlgcwc", "postgres": "17.11" },
+  "migrations": [
+    { "file": "20261113141232_secure_participant_ownership.sql", "sha256": "c623729a8c054e3c307ca4a901bd3f68590bdce427adf2562af2de739f087b25",
+      "status": "applied", "hostedVersion": "20261203084439", "hostedName": "secure_participant_ownership", "appliedOn": "2026-12-03", "preamble": null },
+    { "file": "20261114140000_atomic_checkout_inventory.sql", "sha256": "1dcf52e8d3eb3b5d99560a0af0fc4dc9ae62c9aa201a5c0ec12147b68f0f43f2",
+      "status": "applied", "hostedVersion": "20261203141257", "hostedName": "atomic_checkout_inventory", "appliedOn": "2026-12-03",
+      "preamble": "session set_config: nod.checkout_capacity_semantics=quantity_available_is_total, nod.checkout_legacy_reconciled=attested, nod.checkout_writers_quiesced=attested" },
+    { "file": "20261114180000_event_administration.sql", "sha256": "d93d92805737ca411e0a165442256c06aa135b999268eba8546ef0152b89dced",
+      "status": "applied", "hostedVersion": "20261203141546", "hostedName": "event_administration", "appliedOn": "2026-12-03",
+      "preamble": "session set_config: nod.admin_legacy_attested=reviewed_nonrepairing_v1, nod.admin_writers_quiesced=attested, nod.admin_source_manifest=<A04/A09 manifest computed from the repository on a synthetic local database; sha256 of manifest JSON 04401c96fceb2c647e302fc73a4eb617cc491a071ceadd66b00beac05e590493>" },
+    { "file": "20261203090000_event_operations.sql", "sha256": "cf82457b0522ae5c5368b78a6e1f1883ba01fc85740de08aa2b69f67eb741042",
+      "status": "applied", "hostedVersion": "20261203144449", "hostedName": "event_operations", "appliedOn": "2026-12-03", "preamble": null },
+    { "file": "20261203100000_public_event_availability.sql", "sha256": "db570289509a382b69a1c9368ebf8b87461cc5a7c920f8d9dae25a10beaf96ae",
+      "status": "applied", "hostedVersion": "20261203144503", "hostedName": "public_event_availability", "appliedOn": "2026-12-03", "preamble": null },
+    { "file": "20261203120000_nod19_organisers_hardening.sql", "sha256": "77e7aa1d8a4f39834a9a807c81688b75e07f3de4f16225fcf6069df695f4df15",
+      "status": "pending", "hostedVersion": null, "hostedName": "nod19_organisers_hardening", "appliedOn": null, "preamble": null }
+  ],
+  "verification": "After each application the hosted function definitions (md5 of pg_get_functiondef per function, search_path='') were compared with a local PostgreSQL 17 database built from these exact files: 0 differences (35 functions after A11, 78 after public_event_availability)."
+}
