@@ -30,9 +30,9 @@ export async function serviceCall(pool, sql, params = []) {
   } catch (e) { await c.query('ROLLBACK').catch(() => {}); throw e; } finally { c.release(); }
 }
 
-export async function draft(pool, eventId, items, { key = hex(), seconds = 900, holders } = {}) {
+export async function draft(pool, eventId, items, { key = hex(), seconds = 900, holders, email = 'buyer@example.invalid' } = {}) {
   const count = items.reduce((s, i) => s + i.quantity, 0);
-  const request = { eventId, customerEmail: 'buyer@example.invalid', customerPhone: '', items,
+  const request = { eventId, customerEmail: email, customerPhone: '', items,
     holders: holders ?? Array.from({ length: count }, (_, i) => holder(i + 1, i === 0)) };
   const { rows: [r] } = await serviceCall(pool, 'SELECT public.create_checkout_draft($1,$2,$3,$4::jsonb,$5) AS d',
     ['a'.repeat(64), key, crypto.createHash('sha256').update(JSON.stringify(request)).digest('hex'), JSON.stringify(request), seconds]);

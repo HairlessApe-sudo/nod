@@ -411,6 +411,12 @@ END $fn$;
 --    message carries an expiry, and a sweep (run on every cron pass and again immediately
 --    before each claim) marks stale messages 'expired' and no-longer-accurate messages
 --    'cancelled', so enabling email later never sends outdated notifications.
+--    SMTP cannot guarantee exactly-once delivery: when the outcome of a send is unknown
+--    (connection lost after the message was handed over, or a worker stopped mid-send and
+--    its lease expired) the message becomes 'uncertain' and is NEVER retried automatically,
+--    so recipients do not receive duplicates; organisers see the count. Failures that are
+--    known to have happened before hand-over are retried (max 5 attempts); permanent
+--    rejections become 'rejected'.
 --    Payloads hold no dietary data; subjects never contain personal details.
 -- =====================================================================================
 ALTER TABLE nod_ops_private.event_settings
@@ -425,7 +431,7 @@ CREATE TABLE nod_ops_private.email_outbox (
   event_id uuid REFERENCES public.events(id) ON DELETE CASCADE,
   ticket_id uuid REFERENCES public.tickets(id) ON DELETE CASCADE,
   payload jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (pg_catalog.octet_length(payload::text) <= 4000),
-  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','processing','sent','failed','suppressed','cancelled','expired')),
+  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','processing','sent','failed','suppressed','cancelled','expired','uncertain','rejected')),
   expires_at timestamptz NOT NULL,
   attempts integer NOT NULL DEFAULT 0, last_error text CHECK (pg_catalog.char_length(last_error) <= 300),
   created_at timestamptz NOT NULL DEFAULT pg_catalog.clock_timestamp(), sent_at timestamptz, locked_until timestamptz
@@ -537,9 +543,10 @@ RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
 DECLARE v jsonb;
 BEGIN
   -- Re-validate everything immediately before claiming: nothing stale or superseded is ever handed out.
-  -- Expired leases are returned to 'pending' first so they are re-validated too.
+  -- An expired lease means a worker stopped mid-send: the outcome is unknown, so never resend it.
   PERFORM pg_catalog.pg_advisory_xact_lock(7240019001);
-  UPDATE nod_ops_private.email_outbox x SET status = 'pending', locked_until = NULL
+  UPDATE nod_ops_private.email_outbox x SET status = 'uncertain', locked_until = NULL,
+      last_error = 'delivery outcome unknown: worker stopped during send'
     WHERE x.status = 'processing' AND x.locked_until < pg_catalog.clock_timestamp();
   PERFORM nod_ops_private.sweep_outbox(pg_catalog.clock_timestamp());
   WITH c AS (SELECT x.id FROM nod_ops_private.email_outbox x WHERE x.status = 'pending'
@@ -554,7 +561,9 @@ END $fn$;
 CREATE FUNCTION public.nod_finish_outbox(p_id bigint, p_status text, p_error text)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
 BEGIN
-  IF p_status NOT IN ('sent','failed','suppressed','pending') THEN RAISE EXCEPTION USING ERRCODE='NOD81', MESSAGE='Invalid input'; END IF;
+  -- failed = known not handed over (retried up to 5 attempts); uncertain = outcome unknown (never retried);
+  -- rejected = permanent refusal by the mail server; suppressed = no template for this message kind.
+  IF p_status NOT IN ('sent','failed','suppressed','uncertain','rejected') THEN RAISE EXCEPTION USING ERRCODE='NOD81', MESSAGE='Invalid input'; END IF;
   UPDATE nod_ops_private.email_outbox x SET status = CASE WHEN p_status = 'failed' AND x.attempts < 5 THEN 'pending' ELSE p_status END,
     sent_at = CASE WHEN p_status = 'sent' THEN pg_catalog.clock_timestamp() END, last_error = pg_catalog.left(p_error, 300), locked_until = NULL
     WHERE x.id = p_id AND x.status = 'processing';
@@ -629,7 +638,8 @@ BEGIN
       'ticketTypes', (SELECT COUNT(*) FROM public.ticket_types tt WHERE tt.event_id = e.id AND tt.active)) x
     FROM public.events e WHERE COALESCE(e.ends_at, e.starts_at) >= v_at - interval '1 day' AND e.status::text <> 'completed') q),
     'paymentsNeedingAttention', (SELECT COUNT(*) FROM public.orders o WHERE o.inventory_state = 'payment_review'),
-    'emailsWaiting', (SELECT COUNT(*) FROM nod_ops_private.email_outbox x WHERE x.status = 'pending'));
+    'emailsWaiting', (SELECT COUNT(*) FROM nod_ops_private.email_outbox x WHERE x.status = 'pending'),
+    'emailsUncertain', (SELECT COUNT(*) FROM nod_ops_private.email_outbox x WHERE x.status = 'uncertain'));
 END $fn$;
 
 -- ---------------------------------------------------------------- privileges for NOD-19 functions

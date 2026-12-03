@@ -219,6 +219,31 @@ test('archiving hides only finished or cancelled events from the public, reversi
   assert.deepEqual(audit.rows.map(r => r.action), ['event.archived', 'event.unarchived', 'event.archived']);
 });
 
+test('SMTP delivery outcomes: known failures retry, unknown outcomes are never resent, rejections are final', { skip }, async () => {
+  const e = await seedEvent(db.pool, { startsInDays: 20, types: [{ name: 'P', price: 1500, qty: 10 }] });
+  for (const n of [1, 2, 3]) {
+    const d = await draft(db.pool, e.eventId, [{ ticketTypeId: e.ticketTypes[0], quantity: 1 }], { email: `buyer${n}@example.invalid` });
+    await pay(db.pool, d.orderId, { amount: d.totalCents });
+  }
+  assert.equal((await rpc('nod_ops_notify_event', organiser, e.eventId, 'event_update', 'Programme online')).queued, 3);
+  const mine = m => m.payload?.eventSlug === e.slug;
+  const first = (await rpc('nod_claim_outbox', 50)).messages.filter(mine);
+  assert.equal(first.length, 3);
+  const [a, b, c] = first;
+  await rpc('nod_finish_outbox', a.id, 'failed', 'connection refused before hand-over');
+  await rpc('nod_finish_outbox', b.id, 'rejected', '550 mailbox unavailable');
+  // c: the worker "crashes" mid-send; its lease expires.
+  await db.pool.query(`UPDATE nod_ops_private.email_outbox SET locked_until = now() - interval '1 minute' WHERE id = $1`, [c.id]);
+  const second = (await rpc('nod_claim_outbox', 50)).messages.filter(mine).map(m => m.id);
+  assert.deepEqual(second, [a.id], 'only the known pre-hand-over failure is retried');
+  const { rows } = await db.pool.query(`SELECT id, status FROM nod_ops_private.email_outbox WHERE id = ANY($1) ORDER BY id`, [[a.id, b.id, c.id]]);
+  assert.deepEqual(Object.fromEntries(rows.map(r => [r.id, r.status])), { [a.id]: 'processing', [b.id]: 'rejected', [c.id]: 'uncertain' });
+  await rpc('nod_finish_outbox', a.id, 'uncertain', 'connection lost after DATA');
+  assert.equal((await rpc('nod_claim_outbox', 50)).messages.filter(mine).length, 0, 'uncertain messages are never resent automatically');
+  assert.ok((await rpc('nod_ops_overview', organiser)).emailsUncertain >= 2);
+  await assert.rejects(rpc('nod_finish_outbox', a.id, 'pending', null), code('NOD81'));
+});
+
 // Runs last: it moves the sweep clock forward, which expires other events' queued messages too.
 test('notifications are held while delivery is off and expire or cancel once outdated, never sent stale', { skip }, async () => {
   const e = await seedEvent(db.pool, { startsInDays: 10, types: [{ name: 'P', price: 2000, qty: 10 }] });
