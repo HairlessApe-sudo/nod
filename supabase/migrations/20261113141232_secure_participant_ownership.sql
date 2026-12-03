@@ -1,3 +1,5 @@
+-- NOD-19 (2026-12-03): approved by the NOD owner for hosted NODDB and applied via the Supabase migration API.
+-- Applied versions and checksums: supabase/migration-ledger.json. Never edit this file after application.
 -- Assignment 04: review and test on an approved isolated Supabase target first.
 -- This migration must NOT be applied automatically to hosted NOD.
 BEGIN;

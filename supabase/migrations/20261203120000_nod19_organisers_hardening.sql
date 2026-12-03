@@ -1,3 +1,5 @@
+-- NOD-19 (2026-12-03): approved by the NOD owner for hosted NODDB and applied via the Supabase migration API.
+-- Applied versions and checksums: supabase/migration-ledger.json. Never edit this file after application.
 -- NOD-19: privilege hardening, simplified organiser model, public event states, team planner,
 -- event duplication, finance, guest ticket links, notification outbox, dietary retention.
 -- Requires 20261203090000_event_operations and 20261203100000_public_event_availability (proven by effects).

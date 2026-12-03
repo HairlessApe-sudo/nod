@@ -1,3 +1,5 @@
+-- NOD-19 (2026-12-03): approved by the NOD owner for hosted NODDB and applied via the Supabase migration API.
+-- Applied versions and checksums: supabase/migration-ledger.json. Never edit this file after application.
 -- NOD-13/14/15/16/18 EVENT OPERATIONS. LOCAL PROPOSAL; NOT APPLIED TO HOSTED SUPABASE.
 -- Requires A04 (20261113141232), A09 (20261114140000) and A11 (20261114180000).
 -- Adds: capability-based staff authorization, private audit log, ticket inventory and

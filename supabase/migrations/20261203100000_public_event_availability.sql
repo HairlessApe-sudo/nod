@@ -1,3 +1,5 @@
+-- NOD-19 (2026-12-03): approved by the NOD owner for hosted NODDB and applied via the Supabase migration API.
+-- Applied versions and checksums: supabase/migration-ledger.json. Never edit this file after application.
 -- NOD-13/17 PUBLIC AVAILABILITY. LOCAL PROPOSAL; NOT APPLIED TO HOSTED SUPABASE.
 -- Requires 20261203090000_event_operations. Exposes only sold-out booleans for PUBLISHED events
 -- (no counts, no orders, no personal data) so visitors see honest availability while the event

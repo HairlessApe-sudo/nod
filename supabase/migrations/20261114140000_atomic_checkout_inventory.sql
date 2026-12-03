@@ -1,3 +1,5 @@
+-- NOD-19 (2026-12-03): approved by the NOD owner for hosted NODDB and applied via the Supabase migration API.
+-- Applied versions and checksums: supabase/migration-ledger.json. Never edit this file after application.
 -- A09 LOCAL-ONLY PROPOSAL. PostgreSQL 17 compilation/concurrency UNVERIFIED.
 -- Do not apply automatically. See docs/atomic-checkout-sql.txt for approval gates.
 -- No secret is installed here: the HTTP server supplies scoped HMAC digests.
