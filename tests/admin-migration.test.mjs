@@ -6,7 +6,7 @@ const path = new URL('../supabase/migrations/20261114180000_event_administration
 const sql = () => { assert.ok(existsSync(path), 'A11 migration proposal must exist'); return readFileSync(path, 'utf8'); };
 test('A11 fails closed on applied inventory, source, role, RLS and legacy attestations', () => {
   const s = sql();
-  for (const token of ['supabase_migrations.schema_migrations','20261113141232','20261114140000','pg_get_functiondef','rolbypassrls','rolsuper','relrowsecurity','nod.admin_legacy_attested','nod.admin_source_manifest','nod.admin_writers_quiesced','profile_roles','profiles','completed']) assert.ok(s.includes(token), token);
+  for (const token of ['nod_checkout_private','claim_ticket_for_user(uuid,text)','create_checkout_draft(text,text,text,jsonb,integer)','pg_get_functiondef','rolbypassrls','rolsuper','relrowsecurity','nod.admin_legacy_attested','nod.admin_source_manifest','nod.admin_writers_quiesced','profile_roles','profiles','completed']) assert.ok(s.includes(token), token);
   assert.doesNotMatch(s, /ALTER\s+TYPE|GRANT\s+\w+\s+TO\s+(?:admin|owner)|INSERT\s+INTO\s+public\.profile_roles/i);
 });
 const functions = () => [...sql().matchAll(/CREATE FUNCTION ([\w.]+)\(([\s\S]*?)\)\s*RETURNS ([\s\S]*?)AS \$fn\$([\s\S]*?)\$fn\$;/g)];

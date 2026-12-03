@@ -10,7 +10,6 @@ const reply = (body: unknown, status = 200) => NextResponse.json(body, { status,
 // address was already registered. No email is sent: follow-up is manual (see handover report).
 export async function POST(request: NextRequest) {
   try {
-    if (process.env.NODE_ENV === "production") return reply({ error: "The waitlist is not open yet." }, 503);
     if (!sameOriginCheckoutRequest(request)) return reply({ error: "Request denied." }, 403);
     let body: Record<string, unknown>;
     try { body = await readCheckoutBody(request); } catch { return reply({ error: "Check your details and try again." }, 400); }

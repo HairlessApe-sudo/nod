@@ -1,3 +1,4 @@
+import { onlinePaymentsAvailable } from "@/lib/payment-config";
 import { centsToDecimalString } from "@/lib/money";
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
@@ -25,11 +26,6 @@ export async function POST(
   request: NextRequest
 ) {
   try {
-    // A10 visitor deployment does not authorize production payment operations.
-    if (process.env.NODE_ENV === "production") return NextResponse.json(
-      { error: "Payments are unavailable during deployment validation." },
-      { status: 503, headers: { "Cache-Control": "no-store" } }
-    );
     // The deferred provider implementation below remains unchanged.
     const deny = (error: string, status: number) => NextResponse.json({ error }, { status, headers: CHECKOUT_RESPONSE_HEADERS });
     if (!sameOriginCheckoutRequest(request)) return deny("Checkout request denied.", 403);
@@ -39,6 +35,11 @@ export async function POST(
     const orderId = body.orderId;
     if (!isUuid(orderId)) return deny("Invalid checkout input.", 400);
     if (!verifyCheckoutAccess(orderId, request.cookies.get(checkoutCookieName(orderId))?.value)) return deny("Order unavailable.", 404);
+    // Ownership is checked first; then online payments run only when Mollie is configured AND activated (lib/payment-config.ts).
+    if (!onlinePaymentsAvailable()) return NextResponse.json(
+      { error: "Online ticket sales are not open yet." },
+      { status: 503, headers: { "Cache-Control": "no-store" } }
+    );
 
     const mollieApiKey =
       process.env.MOLLIE_API_KEY;

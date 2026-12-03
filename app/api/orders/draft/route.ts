@@ -1,3 +1,4 @@
+import { isHostedProduction, onlinePaymentsAvailable } from "@/lib/payment-config";
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { isUuid, parseCheckoutItems } from "@/lib/checkout-selection";
@@ -18,6 +19,8 @@ const validEmail = (email: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 
 export async function POST(request: NextRequest) {
   try {
+    // No reservations (which hold capacity) unless a payment can actually follow.
+    if (isHostedProduction() && !onlinePaymentsAvailable()) return json({ error: "Online ticket sales are not open yet." }, 503);
     if (!sameOriginCheckoutRequest(request)) return json({ error: "Checkout request denied." }, 403);
     const contextId = request.headers.get("X-Checkout-Context");
     const idempotencyKey = request.headers.get("Idempotency-Key");

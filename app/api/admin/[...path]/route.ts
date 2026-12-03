@@ -26,7 +26,7 @@ function projected(kind: string, value: unknown, page: number, eventId?: string)
     if (!keys.every(k => typeof (value.counts as Row)[k] === "number" && Number.isSafeInteger((value.counts as Row)[k]) && ((value.counts as Row)[k] as number) >= 0)) return null;
     const events = list(value.events, projectAdminEvent);
     return events ? { success: true, counts: Object.fromEntries(keys.map(k => [k, (value.counts as Row)[k]])), events,
-      warnings: ["Inventory guarantees await approved PostgreSQL integration.", ...(process.env.NODE_ENV === "production" ? ["Administration writes are disabled for hosted validation."] : [])] } : null;
+      warnings: [] } : null;
   }
   if (kind === "event" || kind === "save_event") {
     const event = projectAdminEvent(value.event);
@@ -45,8 +45,6 @@ function projected(kind: string, value: unknown, page: number, eventId?: string)
 }
 async function handle(request: NextRequest, context: Context, method: "GET" | "POST" | "PATCH") {
   try {
-    // This assignment authorizes deployment, not hosted record modifications.
-    if (method !== "GET" && process.env.NODE_ENV === "production") return unavailable();
     if (method !== "GET" && !sameOriginCheckoutRequest(request)) return json({ error: "Administration request denied." }, 403);
     // The cookie gates the server-rendered shell only. Data/action authority
     // must follow the current Supabase session, including shared-browser logout

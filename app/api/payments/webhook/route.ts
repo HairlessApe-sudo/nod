@@ -1,4 +1,5 @@
 
+import { onlinePaymentsAvailable } from "@/lib/payment-config";
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { decimalStringToCents } from "@/lib/money";
@@ -39,9 +40,9 @@ function centsFromMollieValue(value: unknown): number {
 
 export async function POST(request: NextRequest) {
   try {
-    // A10 has no authorization to process production payments or mutate orders.
-    if (process.env.NODE_ENV === "production") return NextResponse.json(
-      { error: "Payments are unavailable during deployment validation." },
+    // Provider callbacks are processed only when Mollie payments are configured and activated.
+    if (!onlinePaymentsAvailable()) return NextResponse.json(
+      { error: "Online payments are not active." },
       { status: 503, headers: { "Cache-Control": "no-store" } }
     );
     const mollieApiKey = process.env.MOLLIE_API_KEY;

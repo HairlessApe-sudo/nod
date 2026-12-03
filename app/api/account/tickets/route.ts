@@ -21,7 +21,6 @@ export async function GET(request: NextRequest) {
 
 export async function PATCH(request: NextRequest) {
   try {
-    if (process.env.NODE_ENV === "production") return fail(503);
     if (!sameOriginCheckoutRequest(request)) return fail(403);
     const user = await verifyUserToken(bearer(request));
     if (!user.ok) return fail(user.state === "sign_in" ? 401 : 503);

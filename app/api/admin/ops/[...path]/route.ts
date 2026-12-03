@@ -112,8 +112,6 @@ function writeCall(path: string[], body: Body, actor: string): Call | null | "in
 
 async function handle(request: NextRequest, context: Context, method: "GET" | "POST") {
   try {
-    // Same release policy as A11: hosted writes stay disabled until owner-approved activation.
-    if (method === "POST" && process.env.NODE_ENV === "production") return fail(503);
     if (method === "POST" && !sameOriginCheckoutRequest(request)) return fail(403);
     const access = await verifyStaffToken(bearer(request));
     if (!access.ok) return fail(access.state === "sign_in" ? 401 : access.state === "forbidden" ? 403 : 503);

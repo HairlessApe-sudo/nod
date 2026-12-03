@@ -37,11 +37,11 @@ test('the actor id always comes from verified Auth, never from the request', asy
   assert.equal(bad.status, 400); assert.equal(opCalls(g).length, 0);
 });
 
-test('writes are disabled in production and require same-origin requests', async () => {
+test('production writes work through verified Auth, and cross-origin writes are refused', async () => {
   const prod = fixture({ env: { NODE_ENV: 'production' } });
-  assert.equal((await prod.route.POST(req('POST', `admin/ops/events/${EVENT}/checkin`, { body: { reference: '1' } }), ctx(`events/${EVENT}/checkin`))).status, 503);
-  assert.equal(prod.calls.length, 0);
-  const cross = fixture();
+  assert.equal((await prod.route.POST(req('POST', `admin/ops/events/${EVENT}/checkin`, { body: { reference: '1' } }), ctx(`events/${EVENT}/checkin`))).status, 200);
+  assert.ok(prod.calls.includes('auth'));
+  const cross = fixture({ env: { NODE_ENV: 'production' } });
   assert.equal((await cross.route.POST(req('POST', `admin/ops/events/${EVENT}/checkin`, { body: { reference: '1' }, origin: 'https://evil.example' }), ctx(`events/${EVENT}/checkin`))).status, 403);
   assert.equal(cross.calls.length, 0);
 });
@@ -79,11 +79,11 @@ test('participant self-service uses the verified user id and rejects unknown fie
   assert.equal(r.status, 400); assert.equal(opCalls(g).length, 0);
 });
 
-test('waitlist responses do not reveal existing registrations and production stays closed', async () => {
+test('waitlist responses do not reveal existing registrations and cross-origin posts are refused', async () => {
   const f = fixture({ data: { success: true, result: 'registered' } });
   const r = await f.waitlist.POST(req('POST', 'waitlist', { body: { eventId: EVENT, email: 'fan@example.invalid', name: 'Fan' } }));
   assert.deepEqual(await r.json(), { success: true, result: 'registered' });
   const p = fixture({ env: { NODE_ENV: 'production' } });
-  assert.equal((await p.waitlist.POST(req('POST', 'waitlist', { body: { eventId: EVENT, email: 'fan@example.invalid', name: 'Fan' } }))).status, 503);
+  assert.equal((await p.waitlist.POST(req('POST', 'waitlist', { body: { eventId: EVENT, email: 'fan@example.invalid', name: 'Fan' }, origin: 'https://evil.example' }))).status, 403);
   assert.equal(p.calls.length, 0);
 });
