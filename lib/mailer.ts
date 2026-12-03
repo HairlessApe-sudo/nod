@@ -97,26 +97,35 @@ export function buildMessage(mail: OutgoingMail, config: MailConfig) {
 
 type SmtpError = { code?: unknown; command?: unknown; responseCode?: unknown; message?: unknown };
 // Steps that happen BEFORE the message is handed over. A failure there cannot have delivered anything.
-const PRE_HANDOVER = /^(CONN|EHLO|HELO|LHLO|STARTTLS|AUTH\b|AUTH |MAIL FROM|RCPT TO)/i;
-const PRE_HANDOVER_CODES = new Set(["EDNS", "EAUTH", "ETLS", "EENVELOPE", "EMESSAGE", "ECONFIG", "ENOAUTH"]);
+// "CONN" is deliberately absent: nodemailer reports command "CONN" for a connection lost at ANY stage,
+// including after the message content was sent (verified against a local SMTP server, NOD-20).
+const PRE_HANDOVER = /^(EHLO|HELO|LHLO|STARTTLS|RCPT TO)/i;
+const PRE_HANDOVER_CODES = new Set(["EDNS", "ETLS", "EENVELOPE", "EMESSAGE", "ECONFIG", "ENOAUTH"]);
+// Connection problems that provably happened before any SMTP conversation took place.
+const NEVER_CONNECTED = /ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|EAI_AGAIN|Connection timeout|Greeting never received/i;
 
-// failed    = certainly not accepted, safe to retry (outbox retries up to 5 attempts)
-// rejected  = the server permanently refused (5xx): do not retry
-// uncertain = the server may have accepted the message (lost connection/timeout during or after
-//             DATA, or anything unrecognised): never resent automatically, to avoid duplicates.
+// failed    = certainly not accepted, safe to retry (outbox retries up to 5 attempts). This includes
+//             configuration problems (login refused, sender address refused): they affect every message,
+//             so they must never mark messages as permanently rejected.
+// rejected  = the server permanently refused this message or recipient (5xx at RCPT/DATA): do not retry
+// uncertain = the server may have accepted the message (connection lost or timeout during the
+//             conversation, or anything unrecognised): never resent automatically, to avoid duplicates.
 export function classifySmtpError(error: unknown): { status: "failed" | "rejected" | "uncertain"; error: string } {
   const e = (error && typeof error === "object" ? error : {}) as SmtpError;
   const code = typeof e.code === "string" ? e.code : "";
   const command = typeof e.command === "string" ? e.command : "";
+  const message = String(e.message ?? "");
   const response = typeof e.responseCode === "number" ? e.responseCode : null;
   const detail = `${code || "ERROR"}${command ? ` during ${command}` : ""}${response ? ` (${response})` : ""}`.slice(0, 200);
+  if (code === "EAUTH" || /^AUTH\b/i.test(command)) return { status: "failed", error: `login refused, check SMTP settings: ${detail}` };
+  if (/^MAIL FROM/i.test(command)) return { status: "failed", error: `sender refused, check sender settings: ${detail}` };
   if (response !== null && response >= 500 && response < 600) return { status: "rejected", error: `rejected: ${detail}` };
   if (response !== null && response >= 400 && response < 500) return { status: "failed", error: `temporary refusal: ${detail}` };
-  if (command && PRE_HANDOVER.test(command)) return { status: "failed", error: `not handed over: ${detail}` };
-  if (!command && PRE_HANDOVER_CODES.has(code)) return { status: "failed", error: `not handed over: ${detail}` };
-  if (!command && code === "ECONNECTION" && /ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|EAI_AGAIN/.test(String(e.message ?? ""))) {
+  if (NEVER_CONNECTED.test(message) && (code === "ECONNECTION" || code === "ETIMEDOUT" || code === "ESOCKET" || code === "EDNS" || !command || command === "CONN")) {
     return { status: "failed", error: `could not connect: ${detail}` };
   }
+  if (command && PRE_HANDOVER.test(command)) return { status: "failed", error: `not handed over: ${detail}` };
+  if (!command && PRE_HANDOVER_CODES.has(code)) return { status: "failed", error: `not handed over: ${detail}` };
   return { status: "uncertain", error: `outcome unknown: ${detail}` };
 }
 

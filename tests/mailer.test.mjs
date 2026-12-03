@@ -46,9 +46,15 @@ test('SMTP outcomes: only failures before hand-over are retryable; unknown outco
   const { m } = load();
   const cases = [
     [{ code: 'ECONNECTION', message: 'connect ECONNREFUSED 1.2.3.4:465' }, 'failed'],
-    [{ code: 'EAUTH', command: 'AUTH PLAIN', responseCode: 535 }, 'rejected'],
+    // NOD-20: a refused login or sender is a configuration problem for every message: retry later, never "rejected".
+    [{ code: 'EAUTH', command: 'AUTH PLAIN', responseCode: 535 }, 'failed'],
     [{ code: 'EAUTH', command: 'AUTH PLAIN' }, 'failed'],
-    [{ code: 'ETIMEDOUT', command: 'CONN' }, 'failed'],
+    [{ code: 'EENVELOPE', command: 'MAIL FROM', responseCode: 550 }, 'failed'],
+    [{ code: 'ETIMEDOUT', command: 'CONN', message: 'Connection timeout' }, 'failed'],
+    [{ code: 'ETIMEDOUT', command: 'CONN', message: 'Greeting never received' }, 'failed'],
+    // nodemailer labels a connection lost AFTER the message content was sent as command "CONN" (observed on the wire).
+    [{ code: 'ECONNECTION', command: 'CONN', message: 'Connection closed unexpectedly' }, 'uncertain'],
+    [{ code: 'ETIMEDOUT', command: 'CONN', message: 'Timeout' }, 'uncertain'],
     [{ code: 'EENVELOPE', command: 'RCPT TO', responseCode: 550 }, 'rejected'],
     [{ code: 'EENVELOPE', command: 'RCPT TO', responseCode: 451 }, 'failed'],
     [{ code: 'EMESSAGE', command: 'DATA', responseCode: 554 }, 'rejected'],
