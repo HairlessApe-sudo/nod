@@ -12,8 +12,8 @@ const control = "min-h-11 rounded-lg border border-zinc-500 bg-zinc-950 px-3 py-
 const button = "visitor-button visitor-button-secondary disabled:opacity-50";
 const primary = "visitor-button disabled:opacity-50";
 const cell = "border-t border-zinc-700 p-2 align-top";
-import { OPS_TABS, type OpsTab } from "@/lib/ops-contract";
-const TAB_LABELS: Record<OpsTab, string> = { finance: "Finance",  overview: "Tickets & orders", participants: "Participants", checkin: "Check-in", teams: "Teams", schedule: "Programme & games", waitlist: "Waitlist", audit: "History" };
+import { type OpsTab } from "@/lib/ops-contract";
+import { AdminNav, EventTabs, statusLabel } from "@/components/admin/AdminNav";
 const TAB_CAPABILITY: Record<OpsTab, string> = { finance: "orders.read",  overview: "inventory.read", participants: "participants.read", checkin: "checkin", teams: "participants.read", schedule: "events.read", waitlist: "waitlist.read", audit: "audit.read" };
 
 type Json = { [key: string]: unknown };
@@ -30,7 +30,7 @@ const MESSAGES: Record<number, string> = {
   400: "Check the fields and try again. Nothing was changed.", 401: "Sign in again and verify access at /admin.",
   403: "Your account is not authorised for this action.", 404: "Not found.",
   409: "This changed in the meantime or conflicts with existing data. Reload and review.",
-  503: "Unavailable: the operations database functions may not be installed yet, or hosted writes are disabled. No change was confirmed.",
+  503: "The server is unavailable right now. Nothing was changed — try again in a moment.",
 };
 class OpsError extends Error { constructor(public status: number) { super(MESSAGES[status] ?? MESSAGES[503]); } }
 async function ops<T = Json>(path: string, body?: unknown): Promise<T> {
@@ -248,7 +248,7 @@ function Teams({ eventId, caps }: { eventId: string; caps: string[] }) {
     <ul className="grid gap-3 sm:grid-cols-2">{data.teams.map(t => <li key={t.id} className="flex items-center justify-between rounded-lg border border-zinc-700 p-3"><Swatch colour={t.colour} label={`${t.name}${t.colourName ? ` (${t.colourName})` : ""}`} /><span>{t.size} participants</span>
       {manage && t.size === 0 && <button className={button} type="button" disabled={action.pending} onClick={async () => { if (await action.run(() => ops(`events/${eventId}/teams/${t.id}/delete`, {}), "Team removed.")) reload(); }}>Remove empty team</button>}</li>)}</ul>
     {!data.teams.length && <p>No teams yet.</p>}
-    <p><strong>{data.unassigned}</strong> participants without a team. Assign individually on the Participants tab.</p>
+    <p><strong>{data.unassigned}</strong> participants without a team. Assign individually on the Players tab.</p>
     {manage && <form className="flex flex-wrap items-end gap-3" onSubmit={async e => { e.preventDefault(); if (await action.run(() => ops(`events/${eventId}/teams`, { name, colourId: colour || null }), "Team created.")) { setName(""); reload(); } }}>
       <label className="grid gap-1">Team name<input className={control} required maxLength={60} value={name} onChange={e => setName(e.target.value)} /></label>
       <label className="grid gap-1">Colour<select className={control} value={colour} onChange={e => setColour(e.target.value)}><option value="">No colour</option>{data.colours.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
@@ -373,7 +373,7 @@ function TeamPlanner({ eventId }: { eventId: string }) {
       <button className={primary} type="button" disabled={action.pending || !teams.data.teams.length} onClick={async () => { const r = await action.run(() => ops<{ unassigned: number }>(`events/${eventId}/teams/regenerate`, {})); if (r) { action.run(async () => r, `Proposed teams for ${r.unassigned} players. Move anyone you like, then confirm.`); reload(); } }}>{proposals ? "Regenerate proposal" : "Propose balanced teams"}</button>
       <button className={button} type="button" disabled={action.pending || !proposals} onClick={async () => { if (await action.run(() => ops(`events/${eventId}/teams/confirm`, {}), "Teams confirmed — players now see their team colour.")) reload(); }}>Confirm teams ({proposals} proposed)</button>
     </div>
-    <p className="text-sm text-zinc-300">Manual moves (Participants tab) are kept when you regenerate. Players only see their team after you confirm.</p>
+    <p className="text-sm text-zinc-300">Manual moves (Players tab) are kept when you regenerate. Players only see their team after you confirm.</p>
     <Status text={action.message} />
     <div className="grid gap-4 sm:grid-cols-2">{teams.data.teams.map(t => <div key={t.id} className="rounded-lg border border-zinc-700 p-3">
       <h3 className="font-semibold"><Swatch colour={t.colour} label={`${t.name} · ${t.size}`} /></h3>
@@ -460,7 +460,7 @@ function EventActions({ eventId }: { eventId: string }) {
   </section>;
 }
 
-type Overview = { events: { id: string; name: string; status: string; startsAt: string; capacity: number | null; sold: number; held: number; participants: number; incompleteRegistrations: number; withoutTeam: number; unpublishedProgramme: number; paymentsNeedingAttention: number; ticketTypes: number }[]; paymentsNeedingAttention: number; emailsWaiting?: number };
+type Overview = { events: { id: string; name: string; status: string; startsAt: string; capacity: number | null; sold: number; held: number; participants: number; incompleteRegistrations: number; withoutTeam: number; unpublishedProgramme: number; paymentsNeedingAttention: number; ticketTypes: number }[]; paymentsNeedingAttention: number; emailsWaiting?: number; emailsUncertain?: number };
 export function OrganiserHome() {
   const { data, error } = useOps<Overview>("overview");
   if (error) return <p role="alert">{error}</p>;
@@ -472,13 +472,14 @@ export function OrganiserHome() {
     e.unpublishedProgramme > 0 && `${e.unpublishedProgramme} unpublished programme items`, e.paymentsNeedingAttention > 0 && `${e.paymentsNeedingAttention} payments need attention`].filter(Boolean) as string[];
   const card = (e: Overview["events"][number], big = false) => <article key={e.id} className={`space-y-3 rounded-xl border border-zinc-700 p-4 ${big ? "sm:p-6" : ""}`}>
     <h2 className={big ? "text-2xl font-bold" : "text-lg font-semibold"}>{e.name}</h2>
-    <p className="text-zinc-300">{formatDateTime(e.startsAt)} · {e.status}</p>
+    <p className="text-zinc-300">{formatDateTime(e.startsAt)} · {statusLabel(e.status)}</p>
     <p>{e.sold} tickets sold{e.capacity ? ` · ${Math.max(e.capacity - e.sold - e.held, 0)} left of ${e.capacity}` : ""}{e.held ? ` · ${e.held} in checkout` : ""}</p>
     {todo(e).length ? <ul className="list-disc pl-5">{todo(e).map(t => <li key={t}>{t}</li>)}</ul> : <p>✓ Nothing to do right now.</p>}
     <div className="flex flex-wrap gap-2"><Link className={primary} href={`/admin/events/${e.id}/ops/participants`} prefetch={false}>Players</Link><Link className={button} href={`/admin/events/${e.id}/ops/teams`} prefetch={false}>Teams</Link>
       <Link className={button} href={`/admin/events/${e.id}/ops/checkin`} prefetch={false}>Check-in</Link><Link className={button} href={`/admin/events/${e.id}`} prefetch={false}>Edit event</Link></div></article>;
   return <section className="space-y-6" aria-label="Overview">
     {(data.emailsWaiting ?? 0) > 0 && <p role="status" className="rounded-lg border border-zinc-600 p-3">✉ {data.emailsWaiting} participant emails are waiting. They are sent once email delivery is switched on; outdated ones are dropped automatically.</p>}
+    {(data.emailsUncertain ?? 0) > 0 && <p role="alert" className="rounded-lg border border-amber-500 p-3">⚠ {data.emailsUncertain} emails may or may not have arrived (the connection to the mail server was lost while sending). They are never re-sent automatically, to avoid duplicates. If needed, check with the player or copy their personal ticket link from the Players tab.</p>}
     {data.paymentsNeedingAttention > 0 && <p role="alert" className="rounded-lg border border-amber-500 p-3">⚠ {data.paymentsNeedingAttention} paid orders need attention (payment received, no tickets). Open the event → Tickets &amp; orders.</p>}
     {next ? card(next, true) : <p>No upcoming events. <Link className="underline" href="/admin/events/new" prefetch={false}>Create one</Link> or duplicate a previous event.</p>}
     {later.length > 0 && <><h2 className="text-xl font-semibold">Coming up</h2><div className="grid gap-4 md:grid-cols-2">{later.map(e => card(e))}</div></>}
@@ -490,14 +491,13 @@ export default function OpsWorkspace({ eventId, tab, orderId, home }: { eventId?
   const inv = useOps<Inventory>(eventId && caps.data?.capabilities.includes("inventory.read") ? `events/${eventId}/inventory` : null);
   const list = caps.data?.capabilities ?? [];
   return <main className="mx-auto max-w-6xl space-y-6 px-4 py-8 text-zinc-100 sm:px-6">
-    <header className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-sm uppercase tracking-widest text-zinc-400">Nerds of Darts · Event operations</p>
-      <h1 className="text-3xl font-bold">{home ? "Overview" : orderId ? "Order" : inv.data ? inv.data.eventName : "Orders & finance"}</h1>
-      {inv.data && <p className="text-zinc-300">{formatDateTime(inv.data.startsAt)} · status: {inv.data.eventStatus}</p>}</div>
-      <nav aria-label="Administration" className="flex flex-wrap gap-2"><Link className={home ? primary : button} href="/admin" prefetch={false}>Overview</Link><Link className={button} href="/admin/events" prefetch={false}>Events</Link><Link className={button} href="/admin/locations" prefetch={false}>Venues</Link><Link className={!home && !eventId ? primary : button} href="/admin/orders" prefetch={false}>Orders &amp; finance</Link><Link className={button} href="/" prefetch={false}>Website</Link>{eventId && <Link className={button} href={`/admin/events/${eventId}`} prefetch={false}>Event details</Link>}</nav></header>
+    <header className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-sm uppercase tracking-widest text-zinc-400">Nerds of Darts · Organisers</p>
+      <h1 className="text-3xl font-bold">{home ? "Overview" : orderId ? "Order" : eventId ? (inv.data?.eventName ?? "Event") : "Orders"}</h1>
+      {inv.data && <p className="text-zinc-300">{formatDateTime(inv.data.startsAt)} · {statusLabel(inv.data.eventStatus)}</p>}</div></header>
+    <AdminNav area={home ? "overview" : eventId ? "events" : "orders"} />
     {caps.loading && <p role="status">Checking access…</p>}
-    {caps.error && <div role="alert" className="space-y-2"><p>{caps.error}</p><Link className={button} href="/admin" prefetch={false}>Verify access</Link></div>}
-    {eventId && tab && caps.data && <nav aria-label="Event operations" className="flex flex-wrap gap-2 border-b border-zinc-700 pb-3">{OPS_TABS.filter(t => list.includes(TAB_CAPABILITY[t])).map(t =>
-      <Link key={t} href={`/admin/events/${eventId}/ops/${t}`} prefetch={false} aria-current={t === tab ? "page" : undefined} className={t === tab ? primary : button}>{TAB_LABELS[t]}</Link>)}</nav>}
+    {caps.error && <div role="alert" className="space-y-2"><p>{caps.error}</p><Link className={button} href="/admin" prefetch={false}>Sign in again</Link></div>}
+    {eventId && tab && caps.data && <EventTabs eventId={eventId} tab={tab} visible={t => list.includes(TAB_CAPABILITY[t])} />}
     {caps.data && eventId && tab && !list.includes(TAB_CAPABILITY[tab]) && <p role="alert">Your role does not include this section.</p>}
     {caps.data && eventId && tab && list.includes(TAB_CAPABILITY[tab]) && <>
       {tab === "overview" && <><Overview eventId={eventId} /><Orders eventId={eventId} /><EventActions eventId={eventId} /></>}{tab === "finance" && <FinanceTab eventId={eventId} />}

@@ -7,18 +7,21 @@ import type { FormEvent } from "react";
 import { supabase } from "@/lib/supabase";
 import AdminAccess from "@/components/admin/AdminAccess";
 import type { AdminEvent, AdminLocation, AdminTicketType, AdminRegistration, EventInput, LocationInput, TicketInput } from "@/lib/admin-contract";
+import { AdminNav, EventTabs, statusLabel } from "@/components/admin/AdminNav";
+import { amsterdamLocalToIso, formatDateTime, isoToAmsterdamLocal } from "@/lib/time";
+import { centsToDecimalString, euroInputToCents, formatEuro } from "@/lib/money";
 
 type Data = { success: true; counts?: { upcoming: number; draft: number; published: number; completed: number }; events?: AdminEvent[]; warnings?: string[]; event?: AdminEvent; ticketTypes?: AdminTicketType[]; location?: AdminLocation; ticketType?: AdminTicketType; locations?: AdminLocation[]; registrations?: AdminRegistration[]; page?: number; hasMore?: boolean };
 const control = "min-h-11 rounded-lg border border-zinc-500 bg-zinc-950 px-3 py-2 text-zinc-100 disabled:opacity-50";
 const button = "visitor-button visitor-button-secondary disabled:opacity-50";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function failure(status: number) {
-  if (status === 401) return "Sign in again and explicitly verify admin access at /admin.";
-  if (status === 403) return "Forbidden: this account is not authorized for this action.";
-  if (status === 409) return "Conflict: the version or event state changed. Your edits were kept. Reload to review the latest version before saving again.";
-  if (status === 400) return "Check the form fields, dates, capacity and publication requirements. No successful save was confirmed.";
+  if (status === 401) return "Your sign-in has expired. Sign in again via /admin.";
+  if (status === 403) return "Forbidden: this account is not an organiser account.";
+  if (status === 409) return "Conflict: someone else changed this in the meantime. Your edits are still on screen; reload to see the latest version before saving again.";
+  if (status === 400) return "Check the fields. To publish, an event needs a future date, a description, an active venue and at least one active ticket category. Nothing was saved.";
   if (status === 404) return "This record was not found.";
-  return "Administration unavailable. Required SQL/RPC setup may be pending, or hosted writes may be disabled. No successful change was confirmed. Do not assume inventory is available.";
+  return "The server is unavailable right now. Nothing was saved — try again in a moment.";
 }
 class RequestFailure extends Error {
   constructor(status: number) { super(failure(status)); }
@@ -57,30 +60,38 @@ function Pager({ page, more, disabled, setPage }: { page: number; more: boolean;
   return <nav aria-label="Pagination" className="flex flex-wrap items-center gap-3"><button type="button" className={button} disabled={disabled || page <= 1} onClick={() => setPage(page - 1)}>Previous page</button><span>Page {page}</span><button type="button" className={button} disabled={disabled || !more || page >= 10000} onClick={() => setPage(page + 1)}>Next page</button></nav>;
 }
 function EventRows({ events }: { events: AdminEvent[] }) {
-  return events.length ? <ul className="divide-y divide-zinc-700">{events.map(event => <li key={event.id} className="flex flex-wrap items-center justify-between gap-3 py-4"><div><h2 className="font-semibold">{event.name}</h2><p className="text-sm text-zinc-300">{event.status} · {event.starts_at} · {event.location_name || "No location"}</p></div><div className="flex flex-wrap gap-2"><Link className={button} href={`/admin/events/${event.id}`} prefetch={false}>Configure {event.name}</Link><Link className={button} href={`/admin/events/${event.id}/ops/overview`} prefetch={false}>Operations</Link><Link className={button} href={`/admin/events/${event.id}/ops/checkin`} prefetch={false}>Check-in</Link><Link className={button} href={`/admin/events/${event.id}/registrations`} prefetch={false}>Registrations</Link>{event.status === "published" && <Link className={button} href={`/events/${encodeURIComponent(event.slug)}`} prefetch={false}>Visitor page</Link>}</div></li>)}</ul> : <p>No events on this page.</p>;
+  return events.length ? <ul className="divide-y divide-zinc-700">{events.map(event => <li key={event.id} className="flex flex-wrap items-center justify-between gap-3 py-4"><div><h2 className="font-semibold">{event.name}</h2><p className="text-sm text-zinc-300">{statusLabel(event.status)} · {formatDateTime(event.starts_at)} · {event.location_name || "No venue"}</p></div><div className="flex flex-wrap gap-2"><Link className={button} href={`/admin/events/${event.id}`} prefetch={false} aria-label={`Edit ${event.name}`}>Edit</Link><Link className={button} href={`/admin/events/${event.id}/ops/participants`} prefetch={false} aria-label={`Players of ${event.name}`}>Players</Link><Link className={button} href={`/admin/events/${event.id}/ops/checkin`} prefetch={false} aria-label={`Check-in for ${event.name}`}>Check-in</Link>{event.status !== "draft" && <Link className={button} href={`/events/${encodeURIComponent(event.slug)}`} prefetch={false} aria-label={`${event.name} on the website`}>On website</Link>}</div></li>)}</ul> : <p>No events here yet.</p>;
 }
-type Field = { key: string; label: string; kind?: "textarea" | "bool" | "int" | "date" | "location"; required?: boolean; max?: number; min?: number; options?: string[]; initial?: string | boolean };
+type Field = { key: string; label: string; kind?: "textarea" | "bool" | "int" | "date" | "location" | "money"; required?: boolean; max?: number; min?: number; options?: string[]; initial?: string | boolean; hint?: string };
+const OPTION_LABELS: Record<string, string> = { draft: "Draft (not visible on the website)", published: "Published (on sale when ticket sales are on)", sold_out: "Sold out", completed: "Finished", cancelled: "Cancelled",
+  indoor: "Indoor", outdoor: "Outdoor", competition: "Competition", other: "Other" };
 type Draft = Record<string, string | boolean>;
 const eventFields: Field[] = [
   { key: "name", label: "Event name", required: true, max: 160 },
-  { key: "slug", label: "Slug (lowercase letters, numbers and hyphens)", required: true, max: 160 },
+  { key: "slug", label: "Web address (e.g. winter-night-2027)", required: true, max: 160, hint: "Lowercase letters, numbers and hyphens. Becomes /events/…" },
   { key: "short_description", label: "Short description", max: 500 },
-  { key: "description", label: "Description (plain text)", kind: "textarea", max: 20000 },
-  { key: "starts_at", label: "Starts at (ISO with timezone)", kind: "date", required: true },
-  { key: "ends_at", label: "Ends at (ISO with timezone)", kind: "date" },
-  { key: "capacity", label: "Event capacity (blank = no event limit)", kind: "int", min: 1 },
-  { key: "status", label: "Event status", options: ["draft", "published", "sold_out", "completed", "cancelled"], initial: "draft", required: true },
+  { key: "description", label: "Description", kind: "textarea", max: 20000 },
+  { key: "starts_at", label: "Starts (Amsterdam time)", kind: "date", required: true },
+  { key: "ends_at", label: "Ends (Amsterdam time)", kind: "date" },
+  { key: "capacity", label: "Maximum number of players", kind: "int", min: 1, hint: "Leave empty for no limit." },
+  { key: "status", label: "Status", options: ["draft", "published", "sold_out", "completed", "cancelled"], initial: "draft", required: true },
   { key: "catering_included", label: "Catering included", kind: "bool" },
-  { key: "featured_image_url", label: "Featured image public URL", max: 2048 },
-  { key: "location_id", label: "Managed location", kind: "location" },
-  { key: "event_type", label: "Event type", options: ["indoor", "outdoor", "competition", "other"] },
-  { key: "registration_opens_at", label: "Registration opens at (ISO with timezone)", kind: "date" },
-  { key: "registration_closes_at", label: "Registration closes at (ISO with timezone)", kind: "date" },
-  { key: "organizer_notes", label: "Private organizer notes (not public)", kind: "textarea", max: 10000 },
+  { key: "featured_image_url", label: "Event photo", max: 2048, hint: "A path such as /images/nod/nod-event-photo.jpg or an https:// image address." },
+  { key: "location_id", label: "Venue", kind: "location" },
+  { key: "event_type", label: "Type of event", options: ["indoor", "outdoor", "competition", "other"] },
+  { key: "registration_opens_at", label: "Registration opens (for information only)", kind: "date" },
+  { key: "registration_closes_at", label: "Registration closes (for information only)", kind: "date" },
+  { key: "organizer_notes", label: "Private organiser notes (never shown publicly)", kind: "textarea", max: 10000 },
 ];
 function initialDraft(fields: Field[], source?: object): Draft {
   const record = Object.fromEntries(Object.entries(source ?? {}));
-  return Object.fromEntries(fields.map(field => [field.key, field.kind === "bool" ? (record[field.key] ?? field.initial ?? false) : String(record[field.key] ?? field.initial ?? "")]));
+  return Object.fromEntries(fields.map(field => {
+    const value = record[field.key];
+    if (field.kind === "bool") return [field.key, value ?? field.initial ?? false];
+    if (field.kind === "date") return [field.key, typeof value === "string" ? isoToAmsterdamLocal(value) : ""];
+    if (field.kind === "money") return [field.key, Number.isSafeInteger(value) ? centsToDecimalString(value as number) : String(field.initial ?? "")];
+    return [field.key, String(value ?? field.initial ?? "")];
+  }));
 }
 function formPayload(fields: Field[], draft: Draft) {
   const payload: Record<string, string | number | boolean | null> = {};
@@ -89,15 +100,22 @@ function formPayload(fields: Field[], draft: Draft) {
     const value = String(draft[field.key]).trim();
     if (!value) { if (field.required) throw new Error(`${field.label} is required.`); payload[field.key] = null; continue; }
     if (field.max && value.length > field.max) throw new Error(`${field.label} is too long (maximum ${field.max}).`);
-    if (field.kind === "int") {
+    if (field.kind === "money") {
+      const cents = euroInputToCents(value);
+      if (cents === null) throw new Error(`${field.label}: enter an amount in euros, such as 15 or 12.50.`);
+      payload[field.key] = cents;
+    } else if (field.kind === "int") {
       if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) < (field.min ?? 0) || Number(value) > 2147483647) throw new Error(`${field.label} must be a whole number between ${field.min ?? 0} and 2147483647.`);
       payload[field.key] = Number(value);
     } else {
-      if (field.kind === "date" && (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(value) || !Number.isFinite(Date.parse(value)))) throw new Error(`${field.label}: include seconds and a timezone, UTC Z or an explicit offset such as +01:00.`);
       if (field.options && !field.options.includes(value)) throw new Error(`${field.label} is invalid.`);
-      if (field.kind === "location" && !uuid.test(value)) throw new Error("Select a managed location.");
-      if (field.key === "slug" && !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value)) throw new Error("Slug must use lowercase letters, numbers and single hyphens.");
-      payload[field.key] = value;
+      if (field.kind === "location" && !uuid.test(value)) throw new Error("Select a venue.");
+      if (field.key === "slug" && !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value)) throw new Error("Web address: use lowercase letters, numbers and single hyphens.");
+      if (field.kind === "date") {
+        const iso = amsterdamLocalToIso(value);
+        if (!iso) throw new Error(`${field.label}: choose a date and time.`);
+        payload[field.key] = iso;
+      } else payload[field.key] = value;
     }
   }
   return payload;
@@ -106,7 +124,7 @@ function LocationSelector({ value, onChange, disabled, fieldId }: { value: strin
   const [page, setPage] = useState(1);
   const read = useRead(`locations?page=${page}`);
   const options = read.data?.locations ?? [];
-  return <div className="space-y-2"><select id={fieldId} name="location_id" className={control + " w-full"} value={value} disabled={disabled} onChange={e => onChange(e.target.value)}><option value="">No managed location</option>{value && !options.some(location => location.id === value) && <option value={value}>Current selected location ({value})</option>}{options.map(location => <option key={location.id} value={location.id}>{location.name}{location.active ? "" : " (inactive)"} — {location.address}</option>)}</select><p className="text-sm text-zinc-400">Only active locations can be used for publication. Browse pages without clearing your selection.</p>{read.loading && <p role="status">Loading locations…</p>}{read.error && <p role="alert">{read.error}</p>}<Pager page={page} more={read.data?.hasMore === true} disabled={disabled || read.loading} setPage={setPage} /></div>;
+  return <div className="space-y-2"><select id={fieldId} name="location_id" className={control + " w-full"} value={value} disabled={disabled} onChange={e => onChange(e.target.value)}><option value="">No venue yet</option>{value && !options.some(location => location.id === value) && <option value={value}>Current venue</option>}{options.map(location => <option key={location.id} value={location.id}>{location.name}{location.active ? "" : " (inactive)"} — {location.address}</option>)}</select><p className="text-sm text-zinc-400">Add or edit venues under Venues. Only active venues can be used for a published event.</p>{read.loading && <p role="status">Loading venues…</p>}{read.error && <p role="alert">{read.error}</p>}{(page > 1 || read.data?.hasMore === true) && <Pager page={page} more={read.data?.hasMore === true} disabled={disabled || read.loading} setPage={setPage} />}</div>;
 }
 function EventForm({ event }: { event?: AdminEvent }) {
   const router = useRouter();
@@ -123,12 +141,12 @@ function EventForm({ event }: { event?: AdminEvent }) {
     lock.current = true; setPending(true); setError(""); setMessage("");
     try {
       const input = formPayload(eventFields, draft) as unknown as EventInput;
-      if (!baseline && input.status !== "draft") throw new Error("New events must first be saved as draft. Add ticket categories before publishing.");
+      if (!baseline && input.status !== "draft") throw new Error("Save a new event as Draft first, then add ticket categories before publishing.");
       const confirmTransition = Boolean(baseline && input.status !== baseline.status && (baseline.status === "published" || input.status === "completed" || input.status === "cancelled"));
-      if (confirmTransition && !window.confirm("Confirm event status change: unpublishing, completing or cancelling may affect registration. Completed and cancelled states are terminal. Continue?")) return;
+      if (confirmTransition && !window.confirm("Change the event status? Unpublishing, finishing or cancelling affects ticket sales. Finished and cancelled cannot be undone. Continue?")) return;
       const result = await request(baseline ? `events/${baseline.id}` : "events", baseline ? "PATCH" : "POST", { event: input, ...(baseline ? { expectedVersion: baseline.version, confirmTransition } : {}) });
       if (!result.event || !uuid.test(result.event.id) || !Number.isSafeInteger(result.event.version)) throw new Error(failure(503));
-      setBaseline(result.event); setMessage("Event saved. Server accepted this version; inventory remains server-authoritative.");
+      setBaseline(result.event); setMessage("Event saved.");
       if (!baseline) router.push(`/admin/events/${result.event.id}`);
     } catch (error) {
       const text = error instanceof Error ? error.message : failure(503);
@@ -140,18 +158,16 @@ function EventForm({ event }: { event?: AdminEvent }) {
     <form onSubmit={save} className="space-y-5" aria-label="Event configuration">
       {baseline?.status === "published" && <Link href={`/events/${encodeURIComponent(baseline.slug)}`} className={button} prefetch={false}>Visitor page</Link>}
       <fieldset disabled={pending || conflict} className="space-y-5">
-        <legend className="mb-4 text-xl font-semibold">{baseline ? "Configure event" : "Create draft event"}</legend>
+        <legend className="mb-4 text-xl font-semibold">{baseline ? "Event details" : "New event (saved as draft)"}</legend>
         <p id="event-guidance" className="text-sm text-zinc-300">
-          Dates: enter ISO 8601 with UTC Z or an explicit offset, e.g. 2030-06-15T18:00:00+02:00.
-          Blank optional fields are saved as null. Publishing requires a future event, description,
-          active managed location and active valid ticket category. Completed is terminal;
-          completion requires the event to have ended. Registration-window fields
-          are planning metadata; checkout does not enforce them yet.
+          All times are Amsterdam time. To publish, an event needs a future date, a description, an active venue and at least one
+          active ticket category. Mark an event as Finished only after it has ended. To start from a previous event, open it and use
+          “Duplicate this event” on its Tickets &amp; orders tab.
         </p>
         <RecordFields fields={eventFields} draft={draft} prefix="event" disabled={pending || conflict}
           update={(key, value) => setDraft(d => ({ ...d, [key]: value }))} />
       </fieldset>
-      {baseline && <p className="text-sm text-zinc-400">Expected version: {baseline.version}. Location changes refresh the event snapshot only on save.</p>}
+
       {error && <p role="alert">{error}</p>}
       <p role="status" aria-live="polite">{message}</p>
       {conflict && <ReloadVersion />}
@@ -160,24 +176,24 @@ function EventForm({ event }: { event?: AdminEvent }) {
   );
 }
 const locationFields: Field[] = [
-  { key: "name", label: "Location name", required: true, max: 160 },
+  { key: "name", label: "Venue name", required: true, max: 160 },
   { key: "address", label: "Address", required: true, max: 500 },
   { key: "city", label: "City", max: 120 },
   { key: "postal_code", label: "Postal code", max: 32 },
   { key: "country", label: "Country", max: 80 },
-  { key: "description", label: "Location description", kind: "textarea", max: 2000 },
-  { key: "map_url", label: "Public map URL (HTTPS, no credentials or secret parameters)", max: 2048 },
-  { key: "active", label: "Location active", kind: "bool", initial: true },
+  { key: "description", label: "Notes about the venue (public)", kind: "textarea", max: 2000 },
+  { key: "map_url", label: "Map link (https://…)", max: 2048 },
+  { key: "active", label: "Venue in use", kind: "bool", initial: true },
 ];
 const ticketFields: Field[] = [
-  { key: "name", label: "Category name", required: true, max: 160 },
-  { key: "description", label: "Category description", kind: "textarea", max: 2000 },
-  { key: "price_cents", label: "Price (EUR integer cents; 1250 = €12.50)", kind: "int", required: true, initial: "0" },
-  { key: "quantity_available", label: "Total category quota (not remaining; blank = no category limit)", kind: "int" },
-  { key: "sales_start", label: "Sales start (ISO with timezone)", kind: "date" },
-  { key: "sales_end", label: "Sales end (ISO with timezone)", kind: "date" },
-  { key: "active", label: "Category active", kind: "bool", initial: true },
-  { key: "catering_included", label: "Category catering included", kind: "bool" },
+  { key: "name", label: "Ticket name (e.g. Player)", required: true, max: 160 },
+  { key: "description", label: "Description", kind: "textarea", max: 2000 },
+  { key: "price_cents", label: "Price in euros (e.g. 15 or 12.50)", kind: "money", required: true, initial: "0" },
+  { key: "quantity_available", label: "Total number available", kind: "int", hint: "In total, including tickets already sold. Leave empty for no limit (the event maximum still applies)." },
+  { key: "sales_start", label: "Sales start (Amsterdam time, optional)", kind: "date" },
+  { key: "sales_end", label: "Sales end (Amsterdam time, optional)", kind: "date" },
+  { key: "active", label: "Offered for sale", kind: "bool", initial: true },
+  { key: "catering_included", label: "Includes catering", kind: "bool" },
 ];
 function ReloadVersion() {
   return <button type="button" className={button} onClick={() => {
@@ -199,19 +215,20 @@ function RecordFields({ fields, draft, update, prefix, disabled = false }: {
         <select id={id} name={field.key} className={control + " w-full"} value={String(draft[field.key])}
           onChange={e => update(field.key, e.target.value)}>
           {!field.required && <option value="">Not specified</option>}
-          {field.options.map(value => <option key={value} value={value}>{value}</option>)}
+          {field.options.map(value => <option key={value} value={value}>{OPTION_LABELS[value] ?? value}</option>)}
         </select>
       ) : field.kind === "textarea" ? (
         <textarea id={id} name={field.key} className={control + " w-full"} rows={4} maxLength={field.max}
           value={String(draft[field.key])} onChange={e => update(field.key, e.target.value)} />
       ) : (
-        <input id={id} name={field.key} className={control + (field.kind === "bool" ? " min-w-11" : " w-full")}
-          type={field.kind === "bool" ? "checkbox" : "text"} inputMode={field.kind === "int" ? "numeric" : undefined}
-          required={field.required} maxLength={field.max}
-          aria-describedby={field.kind === "date" ? `${prefix}-guidance` : undefined}
+        <input id={id} name={field.key} className={field.kind === "bool" ? "h-6 w-6 accent-white" : control + " w-full"}
+          type={field.kind === "bool" ? "checkbox" : field.kind === "date" ? "datetime-local" : "text"} inputMode={field.kind === "int" ? "numeric" : field.kind === "money" ? "decimal" : undefined}
+          required={field.required} maxLength={field.kind === "date" ? undefined : field.max}
+          aria-describedby={field.hint ? `${id}-hint` : undefined}
           {...(field.kind === "bool" ? { checked: draft[field.key] === true } : { value: String(draft[field.key]) })}
           onChange={e => update(field.key, field.kind === "bool" ? e.target.checked : e.target.value)} />
       )}
+      {field.hint && <p id={`${id}-hint`} className="mt-1 text-sm text-zinc-400">{field.hint}</p>}
     </div>;
   })}</div>;
 }
@@ -230,12 +247,12 @@ function SupportingForm({ kind, record, eventId, onSaved }: { kind: "location" |
     lock.current = true; setPending(true); setError(""); setMessage("");
     try {
       const input = formPayload(fields, draft) as unknown as LocationInput | TicketInput;
-      if (baseline?.active && !input.active && !window.confirm(`Deactivate this ${kind === "ticket" ? "ticket category" : "location"}? Existing records are not deleted. Continue?`)) return;
+      if (baseline?.active && !input.active && !window.confirm(`Stop using this ${kind === "ticket" ? "ticket category" : "venue"}? Nothing is deleted. Continue?`)) return;
       const base = kind === "location" ? "locations" : `events/${eventId}/ticket-types`;
       const result = await request(baseline ? `${base}/${baseline.id}` : base, baseline ? "PATCH" : "POST", { [kind === "location" ? "location" : "ticketType"]: input, ...(baseline ? { expectedVersion: baseline.version } : {}) });
       const saved = kind === "location" ? result.location : result.ticketType;
       if (!saved || !uuid.test(saved.id) || !Number.isSafeInteger(saved.version)) throw new Error(failure(503));
-      setBaseline(saved); onSaved?.(saved); setMessage("Saved. Server accepted this version. Reload the list to refresh its snapshot; inventory is not guaranteed.");
+      setBaseline(saved); onSaved?.(saved); setMessage("Saved.");
     } catch (error) { const text = error instanceof Error ? error.message : failure(503); setError(text); if (text.startsWith("Conflict:")) setConflict(true); }
     finally { lock.current = false; setPending(false); }
   }
@@ -243,21 +260,17 @@ function SupportingForm({ kind, record, eventId, onSaved }: { kind: "location" |
     <form onSubmit={save} aria-label={kind === "location" ? "Location configuration" : "Ticket category configuration"}
       className="space-y-5 rounded-lg border border-zinc-700 p-4 sm:p-6">
       <fieldset disabled={pending || conflict} className="space-y-4">
-        <legend className="mb-4 text-lg font-semibold">{baseline ? "Configure" : "Create"} {kind === "location" ? "location" : "ticket category"}</legend>
-        <p id={`${prefix}-guidance`} className="text-sm text-zinc-300">
-          {kind === "location"
-            ? "Location edits do not retroactively overwrite event location snapshots. Optional blank fields become null."
-            : "EUR prices are whole cents, never decimal euros. Quota is total allocation, not remaining inventory. Event capacity still applies. Use ISO dates with UTC Z or an explicit offset (+01:00). Optional blanks become null. Maximum 200 categories per event."}
-        </p>
+        <legend className="mb-4 text-lg font-semibold">{baseline ? `Edit ${baseline.name}` : kind === "location" ? "New venue" : "New ticket category"}</legend>
+        {kind === "location" && <p id={`${prefix}-guidance`} className="text-sm text-zinc-300">Changing a venue does not change the venue details already shown on existing events; save those events again to update them.</p>}
         <RecordFields fields={fields} draft={draft} prefix={prefix} disabled={pending || conflict}
           update={(key, value) => setDraft(d => ({ ...d, [key]: value }))} />
       </fieldset>
-      {baseline && <p className="text-sm text-zinc-400">Expected version: {baseline.version}</p>}
+
       {error && <p role="alert">{error}</p>}
       <p role="status" aria-live="polite">{message}</p>
       {conflict && <ReloadVersion />}
       <button type="submit" className="visitor-button disabled:opacity-50" disabled={pending || conflict}>
-        {pending ? "Saving…" : kind === "location" ? "Save location" : "Save ticket category"}
+        {pending ? "Saving…" : kind === "location" ? "Save venue" : "Save ticket category"}
       </button>
     </form>
   );
@@ -265,13 +278,13 @@ function SupportingForm({ kind, record, eventId, onSaved }: { kind: "location" |
 function LocationManager({ locations }: { locations: AdminLocation[] }) {
   const [selected, setSelected] = useState<AdminLocation | undefined>(undefined);
   const [generation, setGeneration] = useState(0);
-  return <section className="space-y-5"><h2 className="text-xl font-semibold">Manage locations</h2><ul className="divide-y divide-zinc-700">{locations.map(location => <li key={location.id} className="flex flex-wrap items-center justify-between gap-3 py-3"><p>{location.name} · {location.address} · {location.active ? "active" : "inactive"}</p><button type="button" className={button} onClick={() => setSelected(location)}>Edit {location.name}</button></li>)}</ul>{!locations.length && <p>No locations on this page.</p>}<button type="button" className={button} onClick={() => { setSelected(undefined); setGeneration(n => n + 1); }}>New location</button><SupportingForm key={selected ? `${selected.id}-${selected.version}` : `new-${generation}`} kind="location" record={selected} /></section>;
+  return <section className="space-y-5"><h2 className="text-xl font-semibold">Venues</h2><ul className="divide-y divide-zinc-700">{locations.map(location => <li key={location.id} className="flex flex-wrap items-center justify-between gap-3 py-3"><p>{location.name} · {location.address}{location.active ? "" : " · not in use"}</p><button type="button" className={button} onClick={() => setSelected(location)}>Edit {location.name}</button></li>)}</ul>{!locations.length && <p>No venues yet.</p>}<button type="button" className={button} onClick={() => { setSelected(undefined); setGeneration(n => n + 1); }}>New venue</button><SupportingForm key={selected ? `${selected.id}-${selected.version}` : `new-${generation}`} kind="location" record={selected} /></section>;
 }
 function TicketManager({ eventId, ticketTypes }: { eventId: string; ticketTypes: AdminTicketType[] }) {
   const [tickets, setTickets] = useState(ticketTypes);
   const [selected, setSelected] = useState<AdminTicketType | undefined>(undefined);
   const [generation, setGeneration] = useState(0);
-  return <section className="space-y-5 border-t border-zinc-700 pt-6"><h2 className="text-xl font-semibold">Ticket categories</h2><p>Active categories and valid sales windows are required for publication. Changes are validated against live capacity by the server.</p><ul className="divide-y divide-zinc-700">{tickets.map(ticket => <li key={ticket.id} className="flex flex-wrap items-center justify-between gap-3 py-3"><p>{ticket.name} · EUR {ticket.price_cents} cents · total quota {ticket.quantity_available ?? "no category limit"} · {ticket.active ? "active" : "inactive"}</p><button type="button" className={button} onClick={() => setSelected(ticket)}>Edit {ticket.name}</button></li>)}</ul>{!tickets.length && <p>No ticket categories yet. Create one before publishing.</p>}<button type="button" className={button} onClick={() => { setSelected(undefined); setGeneration(n => n + 1); }}>New ticket category</button><SupportingForm key={selected ? `${selected.id}-${selected.version}` : `new-${generation}`} kind="ticket" record={selected} eventId={eventId} onSaved={saved => { const ticket = saved as AdminTicketType; setTickets(previous => [...previous.filter(t => t.id !== ticket.id), ticket]); }} /></section>;
+  return <section className="space-y-5 border-t border-zinc-700 pt-6"><h2 className="text-xl font-semibold">Ticket categories</h2><p className="text-sm text-zinc-300">At least one ticket category that is offered for sale is needed before publishing.</p><ul className="divide-y divide-zinc-700">{tickets.map(ticket => <li key={ticket.id} className="flex flex-wrap items-center justify-between gap-3 py-3"><p>{ticket.name} · {formatEuro(ticket.price_cents)} · {ticket.quantity_available === null ? "no limit" : `${ticket.quantity_available} in total`}{ticket.active ? "" : " · not offered"}</p><button type="button" className={button} onClick={() => setSelected(ticket)}>Edit {ticket.name}</button></li>)}</ul>{!tickets.length && <p>No ticket categories yet. Add one before publishing.</p>}<button type="button" className={button} onClick={() => { setSelected(undefined); setGeneration(n => n + 1); }}>New ticket category</button><SupportingForm key={selected ? `${selected.id}-${selected.version}` : `new-${generation}`} kind="ticket" record={selected} eventId={eventId} onSaved={saved => { const ticket = saved as AdminTicketType; setTickets(previous => [...previous.filter(t => t.id !== ticket.id), ticket]); }} /></section>;
 }
 export default function AdminWorkspace({ section = [] }: { section?: string[] }) {
   const [page, setPage] = useState(1);
@@ -307,17 +320,16 @@ export default function AdminWorkspace({ section = [] }: { section?: string[] })
   const data = read.data;
   if (sessionChanged) return <AdminAccess state="session_changed" />;
   return <main className="mx-auto max-w-6xl space-y-6 px-4 py-10 text-zinc-100 sm:px-6">
-    <header className="flex flex-wrap items-center justify-between gap-4"><div><p className="text-sm uppercase tracking-widest text-zinc-400">Nerds of Darts</p><h1 className="text-3xl font-bold">Administration</h1></div><Link href="/" className={button} prefetch={false}>Visitor site</Link></header>
-    <nav aria-label="Administration" className="flex flex-wrap gap-3"><Link href="/admin" className={button} prefetch={false}>Operate</Link><Link href="/admin/events" className={button} prefetch={false}>Events</Link><Link href="/admin/events/new" className={button} prefetch={false}>New event</Link><Link href="/admin/locations" className={button} prefetch={false}>Locations</Link><Link href="/admin/orders" className={button} prefetch={false}>Orders</Link></nav>
-    <aside className="rounded-lg border border-zinc-600 p-4 text-sm text-zinc-300">A11 staged administration: required SQL and authorization must be installed before use. Hosted writes are disabled for this phase. Counts and registrations are server-reported snapshots, not an inventory or payment guarantee. Roles are checked by the server on every request.</aside>
-    {read.loading && <p role="status">Loading administration…</p>}
-    {read.error && <div role="alert" className="space-y-3"><p>{read.error}</p><Link href="/admin" className={button} prefetch={false}>Verify access</Link><button type="button" className={button} onClick={read.refresh}>Retry read</button></div>}
+    <header><p className="text-sm uppercase tracking-widest text-zinc-400">Nerds of Darts · Organisers</p><h1 className="text-3xl font-bold">{dashboard ? "Administration" : detail && data?.event ? data.event.name : route === "events/new" ? "New event" : locations ? "Venues" : registrations ? "Registrations" : "Events"}</h1></header>
+    <AdminNav area={route === "events/new" ? "new-event" : locations ? "venues" : "events"} />
+    {read.loading && <p role="status">Loading…</p>}
+    {read.error && <div role="alert" className="space-y-3"><p>{read.error}</p><Link href="/admin" className={button} prefetch={false}>Sign in again</Link><button type="button" className={button} onClick={read.refresh}>Try again</button></div>}
     {dashboard && data && <section aria-label="Overview" className="space-y-4"><h2 className="text-xl font-semibold">Operate events</h2><dl className="flex flex-wrap gap-6">{(["upcoming", "draft", "published", "completed"] as const).map(key => <div key={key}><dt className="capitalize">{key[0].toUpperCase() + key.slice(1)}</dt><dd className="text-2xl font-semibold">{Number.isSafeInteger(data.counts?.[key]) && data.counts![key] >= 0 ? data.counts![key] : "Unavailable"}</dd></div>)}</dl>{data.warnings?.map((warning, i) => <p role="status" key={i}>{warning}</p>)}<EventRows events={data.events ?? []} /></section>}
-    {list && <section className="space-y-4"><h2 className="text-xl font-semibold">Events</h2><label className="flex flex-wrap items-center gap-3">Status<select name="event_filter" className={control} value={status} onChange={e => { setStatus(e.target.value); setPage(1); }}><option value="all">All statuses</option>{["draft", "published", "sold_out", "completed", "cancelled"].map(value => <option key={value} value={value}>{value}</option>)}</select></label>{data && <EventRows events={data.events ?? []} />}<Pager page={page} more={data?.hasMore === true} disabled={read.loading} setPage={setPage} /></section>}
+    {list && <section className="space-y-4"><label className="flex flex-wrap items-center gap-3">Show<select name="event_filter" className={control} value={status} onChange={e => { setStatus(e.target.value); setPage(1); }}><option value="all">All events</option>{["draft", "published", "sold_out", "completed", "cancelled"].map(value => <option key={value} value={value}>{statusLabel(value)}</option>)}</select></label>{data && <EventRows events={data.events ?? []} />}{(page > 1 || data?.hasMore === true) && <Pager page={page} more={data?.hasMore === true} disabled={read.loading} setPage={setPage} />}</section>}
     {registrations && data && <section className="space-y-4"><h2 className="text-xl font-semibold">Registrations overview</h2><p>Order/category overview only. No customer or ticket-holder personal information is shown.</p><div className="overflow-x-auto"><table className="w-full text-left"><caption className="sr-only">Registration states</caption><thead><tr>{["Order number", "Category", "Quantity", "Order status", "Inventory state", "Payment state"].map(label => <th scope="col" className="p-3" key={label}>{label}</th>)}</tr></thead><tbody>{(data.registrations ?? []).map((row, i) => <tr key={i}>{[row.order_number, row.category_name, row.quantity, row.order_status, row.inventory_state, row.payment_state].map((value, j) => <td key={j} className="border-t border-zinc-700 p-3">{value}</td>)}</tr>)}</tbody></table></div>{!data.registrations?.length && <p>No registrations on this page.</p>}<Pager page={page} more={data.hasMore === true} disabled={read.loading} setPage={setPage} /></section>}
     {route === "events/new" && <EventForm key="new-event" />}
-    {locations && <><LocationManager locations={data?.locations ?? []} /><Pager page={page} more={data?.hasMore === true} disabled={read.loading} setPage={setPage} /><button type="button" className={button} disabled={read.loading} onClick={read.refresh}>Reload locations list</button></>}
-    {detail && data?.event && <><nav aria-label="Event context" className="flex flex-wrap gap-2">{(["overview", "participants", "checkin", "teams", "schedule", "orders"] as const).map(t => <Link key={t} className={button} href={`/admin/events/${data.event!.id}/ops/${t}`} prefetch={false}>{t === "checkin" ? "Check-in" : t[0].toUpperCase() + t.slice(1)}</Link>)}</nav><EventForm key={data.event.id} event={data.event} /><TicketManager key={`tickets-${data.event.id}`} eventId={data.event.id} ticketTypes={data.ticketTypes ?? []} /></>}
-    {!dashboard && !list && !locations && !detail && !registrations && route !== "events/new" && <p role="alert">Unknown administration page.</p>}
+    {locations && <><LocationManager locations={data?.locations ?? []} />{(page > 1 || data?.hasMore === true) && <Pager page={page} more={data?.hasMore === true} disabled={read.loading} setPage={setPage} />}</>}
+    {detail && data?.event && <><EventTabs eventId={data.event.id} tab="details" /><EventForm key={data.event.id} event={data.event} /><TicketManager key={`tickets-${data.event.id}`} eventId={data.event.id} ticketTypes={data.ticketTypes ?? []} /></>}
+    {!dashboard && !list && !locations && !detail && !registrations && route !== "events/new" && <p role="alert">Page not found.</p>}
   </main>;
 }

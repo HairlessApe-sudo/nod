@@ -104,16 +104,17 @@ test('event create form has every field, explicit draft save sanitizes nullable 
   await flush(); page.render();
   assert.equal(page.requests.filter(r => r.init.method !== 'GET').length, 0);
   for (const key of Object.keys(event).filter(k => !['id', 'version', 'location_name', 'location_address'].includes(k))) assert.equal(page.all(n => n.props.name === key).length, 1, key);
-  assert.match(page.text(), /UTC|offset/);
-  assert.equal(page.all(n => n.props.type === 'datetime-local').length, 0);
-  page.field('name', '  New battle  '); page.field('slug', 'new-battle'); page.field('starts_at', '2030-01-01T12:00:00+01:00'); page.field('capacity', '25'); page.field('location_id', id); page.field('organizer_notes', '  Private operations  ');
+  // NOD-20: organisers pick dates in Amsterdam time; the browser never asks for ISO offsets.
+  assert.match(page.text(), /Amsterdam time/);
+  assert.equal(page.all(n => n.props.type === 'datetime-local').length, 4);
+  page.field('name', '  New battle  '); page.field('slug', 'new-battle'); page.field('starts_at', '2030-01-01T12:00'); page.field('capacity', '25'); page.field('location_id', id); page.field('organizer_notes', '  Private operations  ');
   const submit = page.all(n => n.type === 'form')[0].props.onSubmit;
   const first = submit({ preventDefault() {} }); const second = submit({ preventDefault() {} }); await flush();
   const writes = page.requests.filter(r => r.init.method !== 'GET'); assert.equal(writes.length, 1);
   assert.equal(writes[0].url, '/api/admin/events'); assert.equal(writes[0].init.method, 'POST');
   const body = JSON.parse(writes[0].init.body);
   assert.deepEqual(Object.keys(body), ['event']);
-  assert.equal(body.event.name, 'New battle'); assert.equal(body.event.short_description, null); assert.equal(body.event.ends_at, null); assert.equal(body.event.capacity, 25); assert.equal(body.event.catering_included, false); assert.equal(body.event.status, 'draft'); assert.equal(body.event.organizer_notes, 'Private operations');
+  assert.equal(body.event.name, 'New battle'); assert.equal(body.event.starts_at, '2030-01-01T12:00:00+01:00'); assert.equal(body.event.short_description, null); assert.equal(body.event.ends_at, null); assert.equal(body.event.capacity, 25); assert.equal(body.event.catering_included, false); assert.equal(body.event.status, 'draft'); assert.equal(body.event.organizer_notes, 'Private operations');
   assert.deepEqual(Object.keys(body.event).sort(), Object.keys(event).filter(k => !['id', 'version', 'location_name', 'location_address'].includes(k)).sort());
   hold.resolve(Response.json({ success: true, event: { ...event, ...body.event } })); await Promise.all([first, second]);
   assert.deepEqual(page.navigation, [`/admin/events/${id}`]);
@@ -140,15 +141,15 @@ test('event edits confirm unpublish/completion, preserve stale form and optimist
   assert.equal(cancel.confirmations.length, 1); assert.equal(cancel.requests.filter(r => r.init.method !== 'GET').length, 0);
 });
 
-test('invalid integer and naive datetime are explained before any event write', async () => {
+test('invalid integer and missing or impossible date are explained before any event write', async () => {
   const page = ui(workspace, { section: ['events', 'new'] }, { respond: () => Response.json({ success: true, locations: [] }) });
-  await flush(); page.render(); page.field('name', 'Test'); page.field('slug', 'test'); page.field('starts_at', '2030-01-01T12:00');
-  await page.submit(); page.render(); assert.match(page.text(), /timezone|offset/);
-  page.field('starts_at', '2030-01-01T12:00:00Z'); page.field('capacity', '1.5'); await page.submit(); page.render();
+  await flush(); page.render(); page.field('name', 'Test'); page.field('slug', 'test'); page.field('starts_at', '2030-02-30T12:00');
+  await page.submit(); page.render(); assert.match(page.text(), /choose a date and time/);
+  page.field('starts_at', '2030-01-01T12:00'); page.field('capacity', '1.5'); await page.submit(); page.render();
   assert.match(page.text(), /whole number|integer/); assert.equal(page.requests.filter(r => r.init.method !== 'GET').length, 0);
 });
 
-test('event and ticket timestamps require seconds before dispatch and preserve explicit timezone seconds', async () => {
+test('event and ticket times are Amsterdam wall-clock input converted to explicit offsets (summer and winter)', async () => {
  for (const kind of ['event', 'ticket']) {
   const page = ui(workspace, { section: kind === 'event' ? ['events', 'new'] : ['events', id] }, { respond: (url, init) => init.method !== 'GET'
    ? Response.json(kind === 'event' ? { success: true, event } : { success: true, ticketType: ticket })
@@ -159,15 +160,15 @@ test('event and ticket timestamps require seconds before dispatch and preserve e
   change('name', 'Test');
   if (kind === 'event') change('slug', 'test');
   const date = kind === 'event' ? 'starts_at' : 'sales_start';
-  for (const value of ['2030-01-01T12:00Z', '2030-01-01T12:00+01:00']) {
+  for (const value of ['2030-01-01T12:00Z', '2030-01-01T12:00:00+01:00', 'tomorrow']) {
    change(date, value); await form().props.onSubmit({ preventDefault() {} }); page.render();
-   assert.match(page.text(), /seconds/);
+   assert.match(page.text(), /choose a date and time/);
    assert.equal(page.requests.filter(r => r.init.method !== 'GET').length, 0);
   }
-  change(date, '2030-01-01T12:00:30.123+01:00');
+  change(date, '2030-07-01T12:00');
   await form().props.onSubmit({ preventDefault() {} }); page.render();
   const writes = page.requests.filter(r => r.init.method !== 'GET'); assert.equal(writes.length, 1);
-  assert.equal(JSON.parse(writes[0].init.body)[kind === 'event' ? 'event' : 'ticketType'][date], '2030-01-01T12:00:30.123+01:00');
+  assert.equal(JSON.parse(writes[0].init.body)[kind === 'event' ? 'event' : 'ticketType'][date], '2030-07-01T12:00:00+02:00');
  }
 });
 
@@ -187,17 +188,19 @@ test('locations paginate and create/edit every exact field; deactivation require
   assert.ok(page.requests.some(r => r.url === '/api/admin/locations?page=2'));
 });
 
-test('ticket category forms use EUR integer cents, exact nullable fields, create and edit versions', async () => {
+test('ticket category forms take euros, send exact integer cents and nullable fields, create and edit versions', async () => {
   const page = ui(workspace, { section: ['events', id] }, { respond: (url, init) => init.method !== 'GET' ? Response.json({ success: true, ticketType: { ...ticket, ...JSON.parse(init.body).ticketType, version: 4 } }) : url.includes('locations') ? Response.json({ success: true, locations: [location] }) : Response.json({ success: true, event, ticketTypes: [ticket] }) });
   await flush(); page.render(); await flush(); page.render();
-  assert.match(page.text(), /EUR.*cents/);
+  assert.match(page.text(), /Price in euros/); assert.match(page.text(), /€\s?10,00/);
   for (const key of Object.keys(ticket).filter(k => !['id', 'event_id', 'version'].includes(k))) assert.ok(page.all(n => n.props.name === key).length >= 1, key);
   const ticketForm = () => page.all(n => n.type === 'form' && n.props['aria-label'] === 'Ticket category configuration')[0];
   const change = (name, value, checked) => { const field = page.all(n => n.props.name === name, ticketForm())[0]; field.props.onChange({ target: { value, checked } }); page.render(); };
-  change('name', '  Early  '); change('price_cents', '12.5');
-  await ticketForm().props.onSubmit({ preventDefault() {} }); page.render(); assert.match(page.text(), /whole number/);
+  change('name', '  Early  ');
+  for (const bad of ['12.505', '-1', '1.234,50', 'ten']) {
+    change('price_cents', bad); await ticketForm().props.onSubmit({ preventDefault() {} }); page.render(); assert.match(page.text(), /amount in euros/);
+  }
   assert.equal(page.requests.filter(r => r.init.method !== 'GET').length, 0);
-  change('price_cents', '1250'); change('quantity_available', '0'); change('active', '', true); change('catering_included', '', true);
+  change('price_cents', '12,5'); change('quantity_available', '0'); change('active', '', true); change('catering_included', '', true);
   await ticketForm().props.onSubmit({ preventDefault() {} }); page.render();
   const write = page.requests.find(r => r.init.method === 'POST'); assert.equal(write.url, `/api/admin/events/${id}/ticket-types`);
   assert.deepEqual(JSON.parse(write.init.body), { ticketType: { name: 'Early', description: null, price_cents: 1250, quantity_available: 0, sales_start: null, sales_end: null, active: true, catering_included: true } });
@@ -209,7 +212,7 @@ test('all read and write network exceptions stay private and never retry automat
   const read = ui(workspace, { section: ['events'] }, { respond: () => { throw new Error('Administration SECRET bearer customer@example.test'); } });
   await flush(); read.render(); assert.doesNotMatch(read.text(), /SECRET|bearer|customer@/); assert.match(read.text(), /unavailable/); assert.equal(read.requests.length, 1);
   const page = ui(workspace, { section: ['events', 'new'] }, { respond: (url, init) => { if (init.method !== 'GET') throw new Error('SECRET customer@example.test'); return Response.json({ success: true, locations: [] }); } });
-  await flush(); page.render(); page.field('name', 'Test'); page.field('slug', 'test'); page.field('starts_at', '2030-01-01T12:00:00Z'); await page.submit(); page.render();
+  await flush(); page.render(); page.field('name', 'Test'); page.field('slug', 'test'); page.field('starts_at', '2030-01-01T12:00'); await page.submit(); page.render();
   assert.doesNotMatch(page.text(), /SECRET|customer@/); assert.match(page.text(), /unavailable/); assert.equal(page.requests.filter(r => r.init.method !== 'GET').length, 1);
 });
 
@@ -232,7 +235,7 @@ test('published edit links to visitor page and completion sends actual completed
   const write = page.requests.find(r => r.init.method === 'PATCH');
   assert.equal(JSON.parse(write.init.body).event.status, 'completed'); assert.equal(JSON.parse(write.init.body).confirmTransition, true);
   assert.equal(page.confirmations.length, 1); assert.equal(page.all(n => n.type === 'a' && n.props.href === '/events/battle').length, 0);
-  assert.match(page.text(), /Expected version:  5/);
+  assert.match(page.text(), /Event saved/);
 });
 
 test('access verification handles no session and private 401/403/503 responses without replay', async () => {
@@ -256,15 +259,15 @@ test('supporting forms guard synchronous duplicate submission and retain values 
     const save = form.props.onSubmit; const first = save({ preventDefault() {} }); const second = save({ preventDefault() {} }); await flush();
     assert.equal(page.requests.filter(r => r.init.method !== 'GET').length, 1);
     hold.resolve(Response.json({ error: 'SECRET' }, { status: 409 })); await Promise.all([first, second]); page.render();
-    assert.match(page.text(), /Conflict/); assert.doesNotMatch(page.text(), /SECRET/); assert.equal(page.button(kind === 'location' ? 'Save location' : 'Save ticket category').props.disabled, true);
+    assert.match(page.text(), /Conflict/); assert.doesNotMatch(page.text(), /SECRET/); assert.equal(page.button(kind === 'location' ? 'Save venue' : 'Save ticket category').props.disabled, true);
     const names = page.all(n => n.props.name === 'name').map(n => n.props.value); assert.ok(names.includes(kind === 'location' ? 'Hall' : 'Standard'));
   }
 });
 
 test('new event SSR labels all controls and never dispatches reads or writes', () => {
   const page = ui(workspace, { section: ['events', 'new'] }, { ssr: true });
-  const html = page.html(); assert.match(html, /Private organizer notes/); assert.match(html, /Create draft event/); assert.match(html, /min-h-11/);
-  assert.doesNotMatch(html, /datetime-local/); assert.equal(page.requests.length, 0);
+  const html = page.html(); assert.match(html, /Private organiser notes/); assert.match(html, /New event \(saved as draft\)/); assert.match(html, /min-h-11/);
+  assert.match(html, /datetime-local/); assert.equal(page.requests.length, 0);
 });
 
 test('access SSR labels denial/unavailable and never checks Auth on mount; explicit verify is single flight', async () => {

@@ -18,3 +18,13 @@ export function centsToDecimalString(cents: number): string {
 
 const euro = new Intl.NumberFormat("nl-NL", { style: "currency", currency: "EUR" });
 export const formatEuro = (cents: number) => (Number.isSafeInteger(cents) ? euro.format(cents / 100) : "—");
+
+// Organiser input: "15", "15.5", "15,50" or "1.234,50"-free plain amounts -> integer cents, exactly (no floating point).
+// Returns null for anything else (negative, more than two decimals, thousands separators, above int4).
+export function euroInputToCents(value: unknown): number | null {
+  if (typeof value !== "string") return null;
+  const m = /^(0|[1-9][0-9]{0,7})(?:[.,]([0-9]{1,2}))?$/.exec(value.trim());
+  if (!m) return null;
+  const cents = Number(m[1]) * 100 + Number((m[2] ?? "").padEnd(2, "0"));
+  return Number.isSafeInteger(cents) && cents <= 2147483647 ? cents : null;
+}

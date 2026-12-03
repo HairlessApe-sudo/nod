@@ -70,3 +70,16 @@ test('objects with injected prototypes or class instances are rejected', () => {
   assert.equal(p(new (class { constructor() { this.name = 'A'; this.colourId = null; } })()), null);
   assert.ok(p(Object.assign(Object.create(null), { name: 'A', colourId: null })));
 });
+
+test('NOD-20: organiser euro input converts exactly to integer cents and rejects ambiguous amounts', () => {
+  const { euroInputToCents: c } = money();
+  for (const [input, cents] of [['15', 1500], ['15.5', 1550], ['12,50', 1250], ['0', 0], [' 27.50 ', 2750], ['0.01', 1], ['21474836.47', 2147483647]]) assert.equal(c(input), cents, input);
+  for (const bad of ['', '-1', '1.234,50', '12.505', '1e3', '01', 'ten', '€15', '21474836.48', null, 15]) assert.equal(c(bad), null, String(bad));
+});
+
+test('NOD-20: dates are shown in English, Amsterdam time, consistently with the rest of the site', () => {
+  const { formatDateTime, formatDay, formatTime } = time();
+  assert.equal(formatDateTime('2026-12-24T18:00:00Z'), 'Thu, 24 Dec 2026, 19:00');
+  assert.equal(formatDay('2026-07-01T10:00:00Z'), 'Wednesday 1 July');
+  assert.equal(formatTime('2026-07-01T10:00:00Z'), '12:00');
+});
