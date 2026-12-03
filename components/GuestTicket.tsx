@@ -25,6 +25,19 @@ export default function GuestTicket() {
   const [n, setN] = useState(0);
   const [f, setF] = useState<{ firstName: string; lastName: string; phone: string; dietaryRequirements: string; dietaryConfirmed: boolean } | null>(null);
   const [msg, setMsg] = useState(""); const [pending, setPending] = useState(false);
+  // Opening another personal link in the same tab only changes the fragment (no page load):
+  // read the new token and show that ticket instead of the previous one.
+  useEffect(() => {
+    const onHash = () => {
+      const m = /(?:^|[#&])t=([0-9a-f]{64})(?:&|$)/.exec(window.location.hash);
+      if (!m && !window.location.hash) return;
+      token.current = m ? m[1] : "";
+      history.replaceState(null, "", window.location.pathname);
+      setState(null); setF(null); setMsg(""); setN(x => x + 1);
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
   useEffect(() => {
     if (token.current === null) {
       const m = /(?:^|[#&])t=([0-9a-f]{64})(?:&|$)/.exec(window.location.hash);

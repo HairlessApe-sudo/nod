@@ -76,7 +76,7 @@ function checkoutForm(props = {}, transport = async url => response(url === '/ap
 for (const enabled of [false, true]) test(`checkout mode notice precedes personal-data entry (development=${enabled})`, () => {
   const view = checkoutForm({ developmentSimulationAllowed: enabled }).render();
   const copy = text(view);
-  const notice = enabled ? 'Development simulation only.' : 'Checkout unavailable.';
+  const notice = enabled ? 'Development simulation only.' : 'Checkout unavailable:';
   assert.ok(copy.indexOf(notice) >= 0 && copy.indexOf(notice) < copy.indexOf('Purchaser'), 'Explain availability before asking for purchaser/player details');
 });
 
@@ -90,7 +90,7 @@ for (const props of [{}, { developmentSimulationAllowed: false }]) {
     const view = form.render();
     assert.equal(nodes(view).find(node => node.type === 'button').props.disabled, true);
     assert.match(text(view), /checkout unavailable/i);
-    assert.match(text(view), /production payments.*(?:deferred|not available)/i);
+    assert.match(text(view), /online ticket sales are not open yet/i);
     assert.doesNotMatch(text(view), /continue to payment/i);
   });
 }

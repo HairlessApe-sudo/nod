@@ -24,3 +24,18 @@ for (const [route,method] of [['payments/create','POST'],['payments/webhook','PO
   assert.doesNotMatch(await result.text(),/synthetic|API_KEY|CRON_SECRET|paymentId|recipient/);
  });
 }
+
+test('NOD-20: ticket-email cron refuses callers without the secret before revealing whether email is enabled', async () => {
+  let io = 0; const forbidden = () => { io++; throw new Error('Forbidden external operation'); };
+  const { module } = loadTsModule('app/api/cron/ticket-emails/route.ts', {
+    'server-only': {}, crypto, 'node:crypto': crypto, 'next/server': { NextResponse },
+    '@/lib/supabase-admin': { supabaseAdmin: { from: forbidden, rpc: forbidden } },
+    '@/lib/ticket-claims': { encryptClaimEmailPayload: forbidden, generateTicketClaimData: forbidden, decryptClaimEmailPayload: forbidden },
+    nodemailer: { __esModule: true, default: { createTransport: forbidden } },
+  }, { Buffer, TextDecoder, process: { env: { NODE_ENV: 'production', CRON_SECRET: 'synthetic-cron' } }, fetch: forbidden });
+  for (const auth of [undefined, 'Bearer wrong']) {
+    const result = await module.GET(new Request('https://nod.example.invalid/api/cron/ticket-emails', { headers: auth ? { Authorization: auth } : {} }));
+    assert.equal(result.status, 401); assert.doesNotMatch(await result.text(), /email|delivery/i);
+  }
+  assert.equal(io, 0);
+});

@@ -299,18 +299,19 @@ async function processBatch(batch: EmailBatch, mailer: Mailer): Promise<boolean>
 
 async function handleRequest(request: NextRequest) {
   try {
-    // Real email only when delivery is explicitly enabled and configured (lib/payment-config.ts).
-    const config = mailConfig();
-    if (!emailDeliveryEnabled() || !config) return NextResponse.json(
-      { error: "Email delivery is not enabled." },
-      { status: 503, headers: { "Cache-Control": "no-store" } }
-    );
+    // Authorise first: callers without the cron secret learn nothing, not even whether email is on.
     if (!isAuthorized(request)) {
       return NextResponse.json(
         { error: "Unauthorized." },
         { status: 401 }
       );
     }
+    // Real email only when delivery is explicitly enabled and configured (lib/payment-config.ts).
+    const config = mailConfig();
+    if (!emailDeliveryEnabled() || !config) return NextResponse.json(
+      { error: "Email delivery is not enabled." },
+      { status: 503, headers: { "Cache-Control": "no-store" } }
+    );
 
     const { data, error } = await supabaseAdmin.rpc(
       "claim_ticket_email_batches",

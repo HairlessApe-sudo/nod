@@ -93,7 +93,7 @@ function Overview({ eventId }: { eventId: string }) {
       ["Awaiting reconciliation", t.inReview], ["Expired reservations", t.expiredHolds], ["Issued tickets", t.issuedTickets], ["Cancelled/refunded tickets", t.cancelledTickets]].map(([label, value]) =>
       <div key={String(label)} className="rounded-lg border border-zinc-700 p-3"><dt className="text-sm text-zinc-300">{label}</dt><dd className="text-2xl font-semibold">{String(value)}</dd></div>)}</dl>
     {data.actions.length > 0 && <div role="alert" className="rounded-lg border border-amber-500 p-3"><h3 className="font-semibold">Follow-up required</h3><ul className="list-disc pl-5">{data.actions.map(a => <li key={a}>{a}</li>)}</ul></div>}
-    <div className="overflow-x-auto"><table className="w-full text-left text-sm"><caption className="sr-only">Ticket types</caption>
+    <div className="overflow-x-auto"><table className="w-full min-w-[40rem] text-left text-sm"><caption className="sr-only">Ticket types</caption>
       <thead><tr>{["Ticket type", "Price", "Capacity", "Confirmed", "Pending", "Available", "Review", "Active"].map(h => <th key={h} scope="col" className="p-2">{h}</th>)}</tr></thead>
       <tbody>{data.ticketTypes.map(tt => <tr key={tt.id}>{[tt.name, formatEuro(tt.priceCents), tt.capacity ?? "No type limit", tt.confirmed, tt.pending, tt.available ?? "—", tt.inReview, tt.active ? "Yes" : "No"].map((v, i) => <td key={i} className={cell}>{String(v)}</td>)}</tr>)}</tbody></table></div>
     {!data.ticketTypes.length && <p>No ticket types yet. Add them in the event configuration.</p>}
@@ -113,7 +113,7 @@ function Orders({ eventId }: { eventId: string | null }) {
       <button className={button} type="submit">Search</button>
     </form>
     {loading && <p role="status">Loading orders…</p>}{error && <p role="alert">{error}</p>}
-    {data && <div className="overflow-x-auto"><table className="w-full text-left text-sm"><caption className="sr-only">Orders</caption>
+    {data && <div className="overflow-x-auto"><table className="w-full min-w-[40rem] text-left text-sm"><caption className="sr-only">Orders</caption>
       <thead><tr>{["Order", "Event", "Purchaser", "Date", "Tickets", "Amount", "Payment", "Fulfilment", "Warnings"].map(h => <th key={h} scope="col" className="p-2">{h}</th>)}</tr></thead>
       <tbody>{data.orders.map(o => <tr key={o.id}>
         <td className={cell}><Link className="underline" href={`/admin/orders/${o.id}`} prefetch={false}>#{o.orderNumber}</Link></td><td className={cell}>{o.eventName ?? "—"}</td>
@@ -122,7 +122,7 @@ function Orders({ eventId }: { eventId: string | null }) {
         <td className={cell}>{o.ticketsIssued}/{o.quantity} issued · {o.inventoryState}</td>
         <td className={cell}>{o.warnings.length ? <ul>{o.warnings.map(w => <li key={w}>⚠ {WARNING_TEXT[w] ?? w}</li>)}</ul> : "None"}</td></tr>)}</tbody></table>
       {!data.orders.length && <p>No orders match.</p>}
-      <nav aria-label="Pagination" className="mt-3 flex gap-3"><button type="button" className={button} disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button><span>Page {page}</span><button type="button" className={button} disabled={!data.hasMore} onClick={() => setPage(page + 1)}>Next</button></nav></div>}
+      {(page > 1 || data.hasMore) && <nav aria-label="Pagination" className="mt-3 flex gap-3"><button type="button" className={button} disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button><span>Page {page}</span><button type="button" className={button} disabled={!data.hasMore} onClick={() => setPage(page + 1)}>Next</button></nav>}</div>}
   </section>;
 }
 
@@ -131,7 +131,7 @@ export function OrderDetail({ orderId }: { orderId: string }) {
   if (loading) return <p role="status">Loading order…</p>;
   if (error || !data) return <p role="alert">{error}</p>;
   const o = data.order;
-  const table = (caption: string, rows: Json[], cols: [string, (r: Json) => string][]) => <div className="overflow-x-auto"><table className="w-full text-left text-sm"><caption className="text-left font-semibold">{caption}</caption>
+  const table = (caption: string, rows: Json[], cols: [string, (r: Json) => string][]) => <div className="overflow-x-auto"><table className="w-full min-w-[40rem] text-left text-sm"><caption className="text-left font-semibold">{caption}</caption>
     <thead><tr>{cols.map(([h]) => <th key={h} scope="col" className="p-2">{h}</th>)}</tr></thead><tbody>{rows.map((r, i) => <tr key={i}>{cols.map(([h, f]) => <td key={h} className={cell}>{f(r)}</td>)}</tr>)}</tbody></table></div>;
   return <section className="space-y-5" aria-label="Order detail">
     <h2 className="text-2xl font-semibold">Order #{String(o.orderNumber)}</h2>
@@ -172,7 +172,7 @@ function Participants({ eventId, caps }: { eventId: string; caps: string[] }) {
   }
   const d = list.data;
   return <section className="space-y-4" aria-label="Participants">
-    {d && <dl className="flex flex-wrap gap-6">{[["Participants", d.summary.total], ["Incomplete registration", d.summary.incomplete], ["Not claimed", d.summary.unclaimed], ["Checked in", d.summary.checkedIn], ["Without team", d.summary.unassigned]].map(([l, v]) => <div key={String(l)}><dt className="text-sm text-zinc-300">{l}</dt><dd className="text-2xl font-semibold">{String(v)}</dd></div>)}</dl>}
+    {d && <dl className="flex flex-wrap gap-6">{[["Players", d.summary.total], ["Incomplete registration", d.summary.incomplete], ["Not claimed", d.summary.unclaimed], ["Checked in", d.summary.checkedIn], ["Without team", d.summary.unassigned]].map(([l, v]) => <div key={String(l)}><dt className="text-sm text-zinc-300">{l}</dt><dd className="text-2xl font-semibold">{String(v)}</dd></div>)}</dl>}
     <form className="flex flex-wrap items-end gap-3" onSubmit={e => { e.preventDefault(); setSearch(q.trim()); setPage(1); }}>
       <label className="grid gap-1">Show<select className={control} value={filter} onChange={e => { setFilter(e.target.value); setPage(1); }}>
         {[["all", "Everyone"], ["incomplete", "Incomplete registration"], ["unclaimed", "Not claimed"], ["not_checked_in", "Not checked in"], ["checked_in", "Checked in"], ["unassigned", "Without team"]].map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></label>
@@ -184,14 +184,14 @@ function Participants({ eventId, caps }: { eventId: string; caps: string[] }) {
     <Status text={action.message} />
     {diet && <div className="rounded-lg border border-zinc-500 p-3"><h3 className="font-semibold">Dietary requirements — for catering only</h3>{diet.length ? <ul>{diet.map(x => <li key={x.ticketNumber}>#{x.ticketNumber} {x.name}: {x.dietaryRequirements}</li>)}</ul> : <p>No dietary requirements recorded.</p>}<button className={button} type="button" onClick={() => setDiet(null)}>Hide</button></div>}
     {list.loading && <p role="status">Loading participants…</p>}{list.error && <p role="alert">{list.error}</p>}
-    {d && <div className="overflow-x-auto"><table className="w-full text-left text-sm"><caption className="sr-only">Participants</caption>
+    {d && <div className="overflow-x-auto"><table className="w-full min-w-[40rem] text-left text-sm"><caption className="sr-only">Participants</caption>
       <thead><tr>{["Ticket", "Name", "Type", "Registration", "Claimed", "Check-in", "Team"].map(h => <th key={h} scope="col" className="p-2">{h}</th>)}</tr></thead>
       <tbody>{d.participants.map(p => <tr key={p.ticketId}><td className={cell}>#{p.ticketNumber}<button type="button" className="ml-2 underline" disabled={action.pending} onClick={async () => { const r = await action.run(() => ops<{ token: string }>(`tickets/${p.ticketId}/link`, {})); if (r) { const url = `${window.location.origin}/ticket#t=${r.token}`; try { await navigator.clipboard.writeText(url); action.run(async () => r, "Personal ticket link copied. Share it only with this player — a new link disables the previous one."); } catch { window.prompt("Personal ticket link (share only with this player):", url); } } }}>Personal link</button></td><td className={cell}>{p.name ?? "Not provided"}</td><td className={cell}>{p.ticketType}</td>
         <td className={cell}>{p.registrationComplete ? "✓ Complete" : "✕ Incomplete"}</td><td className={cell}>{p.claimed ? "Yes" : "No"}</td>
         <td className={cell}>{p.checkedInAt ? `✓ ${formatTime(p.checkedInAt)}` : "Not yet"}</td>
         <td className={cell}>{teams.data ? <label><span className="sr-only">Team for ticket {p.ticketNumber}</span><select className={control} disabled={action.pending} value={p.teamId ?? ""} onChange={e => assign(p.ticketId, e.target.value)}><option value="">No team</option>{teams.data.teams.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</select></label> : <Swatch colour={p.teamColour} label={p.teamName} />}</td></tr>)}</tbody></table>
       {!d.participants.length && <p>No participants match.</p>}
-      <nav aria-label="Pagination" className="mt-3 flex gap-3"><button type="button" className={button} disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button><span>Page {page}</span><button type="button" className={button} disabled={!d.hasMore} onClick={() => setPage(page + 1)}>Next</button></nav></div>}
+      {(page > 1 || d.hasMore) && <nav aria-label="Pagination" className="mt-3 flex gap-3"><button type="button" className={button} disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button><span>Page {page}</span><button type="button" className={button} disabled={!d.hasMore} onClick={() => setPage(page + 1)}>Next</button></nav>}</div>}
     {d && caps.includes("events.manage") && <RegistrationSettings key={d.settings.version} eventId={eventId} settings={d.settings} onSaved={list.reload} />}
   </section>;
 }
@@ -225,7 +225,7 @@ function Checkin({ eventId, caps }: { eventId: string; caps: string[] }) {
     <form onSubmit={submit} className="flex flex-wrap items-end gap-3"><label className="grid gap-1 text-lg">Scan QR code or type ticket number
       <input ref={input} autoFocus autoComplete="off" inputMode="text" className={`${control} min-w-72 text-xl`} value={reference} maxLength={64} onChange={e => setReference(e.target.value)} /></label>
       <button className={primary} type="submit" disabled={action.pending || !reference.trim()}>Check in</button></form>
-    <p className="text-sm text-zinc-300">Works with handheld QR scanners (keyboard input) and manual entry. Every check-in is recorded server-side; offline check-in is not supported.</p>
+    <p className="text-sm text-zinc-300">Works with a handheld QR scanner or by typing the ticket number. Needs an internet connection; every check-in is saved immediately.</p>
     {action.message && <p role="alert">{action.message}</p>}
     {result && ui && <div role="status" aria-live="assertive" className={`rounded-xl border-4 p-5 ${ui.tone}`}>
       <p className="text-3xl font-bold"><span aria-hidden="true">{ui.icon} </span>{ui.text}</p>
@@ -428,24 +428,24 @@ function EventActions({ eventId }: { eventId: string }) {
   const action = useAction();
   const [d, setD] = useState({ name: "", slug: "", start: "", end: "" });
   const [n, setN] = useState({ kind: "event_update", message: "" });
-  return <section className="grid gap-4 border-t border-zinc-700 pt-5 lg:grid-cols-2" aria-label="Event actions">
-    <form className="grid gap-2 rounded-lg border border-zinc-700 p-4" onSubmit={async e => { e.preventDefault();
+  return <section className="grid min-w-0 gap-4 border-t border-zinc-700 pt-5 lg:grid-cols-2" aria-label="Event actions">
+    <form className="grid min-w-0 gap-2 rounded-lg border border-zinc-700 p-4" onSubmit={async e => { e.preventDefault();
       const startsAt = amsterdamLocalToIso(d.start), endsAt = d.end ? amsterdamLocalToIso(d.end) : null;
       if (!startsAt) { action.run(async () => null, "Choose the new start date and time."); return; }
       const r = await action.run(() => ops<{ eventId: string }>(`events/${eventId}/duplicate`, { name: d.name, slug: d.slug, startsAt, endsAt }));
       if (r) router.push(`/admin/events/${r.eventId}`); }}>
       <h3 className="font-semibold">Duplicate this event</h3>
       <p className="text-sm text-zinc-300">Copies description, venue, artwork, capacity, tickets &amp; prices, teams, games, programme and registration settings as a <strong>draft</strong>. No orders, tickets, participants, check-ins, waitlist or history. Programme times move with the new date; ticket sale windows are cleared so you review them before publishing.</p>
-      <label className="grid gap-1">New name<input className={control} required maxLength={160} value={d.name} onChange={e => setD({ ...d, name: e.target.value, slug: e.target.value.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 160) })} /></label>
-      <label className="grid gap-1">Web address (slug)<input className={control} required pattern="[a-z0-9]+(-[a-z0-9]+)*" value={d.slug} onChange={e => setD({ ...d, slug: e.target.value })} /></label>
-      <label className="grid gap-1">New start (Amsterdam time)<input type="datetime-local" className={control} required value={d.start} onChange={e => setD({ ...d, start: e.target.value })} /></label>
-      <label className="grid gap-1">New end (optional)<input type="datetime-local" className={control} value={d.end} onChange={e => setD({ ...d, end: e.target.value })} /></label>
+      <label className="grid gap-1">New name<input className={control + " w-full min-w-0"} required maxLength={160} value={d.name} onChange={e => setD({ ...d, name: e.target.value, slug: e.target.value.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 160) })} /></label>
+      <label className="grid gap-1">Web address (slug)<input className={control + " w-full min-w-0"} required pattern="[a-z0-9]+(-[a-z0-9]+)*" value={d.slug} onChange={e => setD({ ...d, slug: e.target.value })} /></label>
+      <label className="grid gap-1">New start (Amsterdam time)<input type="datetime-local" className={control + " w-full min-w-0"} required value={d.start} onChange={e => setD({ ...d, start: e.target.value })} /></label>
+      <label className="grid gap-1">New end (optional)<input type="datetime-local" className={control + " w-full min-w-0"} value={d.end} onChange={e => setD({ ...d, end: e.target.value })} /></label>
       <button className={button} type="submit" disabled={action.pending}>Create draft copy</button></form>
-    <form className="grid gap-2 rounded-lg border border-zinc-700 p-4" onSubmit={async e => { e.preventDefault(); if (n.kind === "event_cancelled" && !window.confirm("Send the cancellation message to all ticket buyers?")) return;
+    <form className="grid min-w-0 gap-2 rounded-lg border border-zinc-700 p-4" onSubmit={async e => { e.preventDefault(); if (n.kind === "event_cancelled" && !window.confirm("Send the cancellation message to all ticket buyers?")) return;
       if (await action.run(() => ops<{ queued: number }>(`events/${eventId}/notify`, n), "Message queued for the daily mail run. While email delivery is off it waits safely; outdated messages are dropped automatically.")) setN({ ...n, message: "" }); }}>
       <h3 className="font-semibold">Message ticket buyers</h3>
-      <label className="grid gap-1">Type<select className={control} value={n.kind} onChange={e => setN({ ...n, kind: e.target.value })}><option value="event_update">Event / programme update</option><option value="event_cancelled">Cancellation (event must be cancelled first)</option></select></label>
-      <label className="grid gap-1">Message<textarea className={control} required maxLength={2000} value={n.message} onChange={e => setN({ ...n, message: e.target.value })} /></label>
+      <label className="grid gap-1">Type<select className={control + " w-full min-w-0"} value={n.kind} onChange={e => setN({ ...n, kind: e.target.value })}><option value="event_update">Event / programme update</option><option value="event_cancelled">Cancellation (event must be cancelled first)</option></select></label>
+      <label className="grid gap-1">Message<textarea className={control + " w-full min-w-0"} required maxLength={2000} value={n.message} onChange={e => setN({ ...n, message: e.target.value })} /></label>
       <button className={button} type="submit" disabled={action.pending}>Queue message</button></form>
     <div className="grid gap-2 rounded-lg border border-zinc-700 p-4 lg:col-span-2">
       <h3 className="font-semibold">Archive</h3>

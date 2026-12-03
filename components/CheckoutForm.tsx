@@ -245,11 +245,10 @@ export default function CheckoutForm({
       {developmentSimulationAllowed ? (
         <p role="status" className="rounded-xl border border-zinc-500 p-4 text-amber-300">
           Development simulation only. No real payment is taken.
-          Production payments are deferred.
         </p>
       ) : (
         <p role="status" className="rounded-xl border border-zinc-500 p-4 text-zinc-300">
-          Checkout unavailable. Production payments are deferred.
+          Checkout unavailable: online ticket sales are not open yet, so nothing can be ordered or paid right now.
         </p>
       )}
       <section className="rounded-2xl border border-white/10 bg-white/[0.03] p-6 sm:p-8">
