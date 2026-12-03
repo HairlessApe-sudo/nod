@@ -14,7 +14,8 @@
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.117.2",
-    "next": "16.3.8",
+    "geist": "^1.9.2",
+    "next": "^16.5.0",
     "qrcode": "^1.5.4",
     "react": "19.2.8",
     "react-dom": "19.2.8"
@@ -26,7 +27,7 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
-    "eslint-config-next": "16.3.8",
+    "eslint-config-next": "^16.5.0",
     "pg": "^8.23.1",
     "tailwindcss": "^4",
     "typescript": "^5"

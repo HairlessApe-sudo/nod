@@ -8,7 +8,7 @@ import { visitorModule } from './helpers/visitor-module.mjs';
 test('root layout supplies skip navigation, shared shell and safe metadata without nested main', () => {
   const { module } = visitorModule('app/layout.tsx', {
     './globals.css': {},
-    'next/font/google': { Geist: () => ({ variable: 'fixture-sans' }), Geist_Mono: () => ({ variable: 'fixture-mono' }) },
+    'geist/font/sans': { GeistSans: { variable: 'fixture-sans' } }, 'geist/font/mono': { GeistMono: { variable: 'fixture-mono' } },
     '@/components/SiteHeader': { __esModule: true, default: () => React.createElement('header', null, 'Fixture site header') },
     '@/components/SiteFooter': { __esModule: true, default: () => React.createElement('footer', null, 'Fixture site footer') },
   });

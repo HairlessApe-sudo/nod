@@ -240,7 +240,3 @@ test('operator documentation clearly distinguishes static evidence from unverifi
   for (const token of ['UNVERIFIED','rollback','A04','A09','NODE_ENV','production','source_manifest','organizer_notes','registration_opens_at','No SQL']) assert.ok(d.includes(token),token);
   for (const token of ['source-extracted predicates', 'not SQL execution', 'does not cancel or refund orders', 'does not stop existing A09 fulfillment', 'planning only', 'fractional']) assert.ok(d.includes(token), token);
 });
-
-
-
-
