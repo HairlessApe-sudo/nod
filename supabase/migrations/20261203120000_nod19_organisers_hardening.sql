@@ -537,7 +537,7 @@ BEGIN
   RETURN pg_catalog.jsonb_build_object('success', true, 'queued', v);
 END $fn$;
 
--- Claim a batch for delivery (skip-locked, lease expires so crashed runs are retried, max 5 attempts).
+-- Claim a batch for delivery (skip-locked, max 5 attempts; an expired lease becomes uncertain, never resent).
 CREATE FUNCTION public.nod_claim_outbox(p_limit integer)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
 DECLARE v jsonb;
